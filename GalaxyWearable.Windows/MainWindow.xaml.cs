@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.Json;
 using global::Windows.Devices.Radios;
+using global::Windows.Devices.Enumeration;
 using System.Runtime.InteropServices;
 
 namespace GalaxyWearable.Windows;
@@ -17,6 +18,7 @@ public sealed partial class MainWindow : Window
     private readonly BluetoothConnectionService _connection = new();
     private readonly DispatcherQueue _dispatcherQueue;
     private readonly Dictionary<string, WearableDevice> _devices = new();
+    private readonly HashSet<string> _pairingDeviceIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _isRefreshingDevices;
     private string? _connectingDeviceId;
     private string? _connectedDeviceId;
@@ -465,6 +467,98 @@ public sealed partial class MainWindow : Window
         {
             if (!_isClosed)
                 ScanButton.IsEnabled = true;
+        }
+    }
+
+
+    private async void PairThisPc_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Microsoft.UI.Xaml.Controls.Button button
+            || button.Tag is not WearableDevice selected)
+            return;
+
+        if (_connectingDeviceId is not null || !_pairingDeviceIds.Add(selected.Id))
+        {
+            DiscoveryHint.Text = "Finish the current Bluetooth operation before starting another pairing.";
+            return;
+        }
+
+        button.IsEnabled = false;
+        try
+        {
+            // This is a second, independent Windows bond. It does not copy or
+            // replace the phone's LTK/IRK. The Fit3 firmware has five BLE peer
+            // slots; when all are occupied, adding another can evict the oldest.
+            var confirmation = new Microsoft.UI.Xaml.Controls.ContentDialog
+            {
+                Title = "Pair this PC with the wearable?",
+                Content = "Windows will create and store a separate Bluetooth bond for this PC. This does not copy the phone's pairing. The Fit3 firmware keeps up to five BLE peer records; if all slots are full, a new pairing can replace the oldest record. Continue only if that risk is acceptable.",
+                PrimaryButtonText = "Pair this PC",
+                CloseButtonText = "Cancel",
+                DefaultButton = Microsoft.UI.Xaml.Controls.ContentDialogButton.Close,
+                XamlRoot = DevicesList.XamlRoot
+            };
+
+            var choice = await confirmation.ShowAsync();
+            if (choice != Microsoft.UI.Xaml.Controls.ContentDialogResult.Primary)
+                return;
+
+            DeviceInformation? deviceInfo = null;
+            if (!string.IsNullOrWhiteSpace(selected.DeviceInformationId))
+                deviceInfo = await DeviceInformation.CreateFromIdAsync(selected.DeviceInformationId);
+
+            // Advertisement-only entries may not yet have a Windows device ID.
+            // Resolve the current address through the Windows BLE API in that case.
+            if (deviceInfo is null
+                && ulong.TryParse(selected.Id, System.Globalization.NumberStyles.HexNumber,
+                    System.Globalization.CultureInfo.InvariantCulture, out var address))
+            {
+                using var bleDevice = await global::Windows.Devices.Bluetooth.BluetoothLEDevice
+                    .FromBluetoothAddressAsync(address);
+                deviceInfo = bleDevice?.DeviceInformation;
+            }
+
+            if (deviceInfo is null)
+            {
+                DiscoveryHint.Text = "Windows could not resolve a pairable device identity. Scan again and retry.";
+                return;
+            }
+
+            if (!deviceInfo.Pairing.IsPaired)
+            {
+                if (!deviceInfo.Pairing.CanPair)
+                {
+                    DiscoveryHint.Text = "Windows currently reports that this wearable cannot be paired. No reset or unpair was attempted.";
+                    return;
+                }
+
+                DiscoveryHint.Text = $"Starting a separate Windows Bluetooth pairing with {selected.Name}…";
+                var result = await deviceInfo.Pairing.PairAsync(
+                    DevicePairingProtectionLevel.EncryptionAndAuthentication);
+
+                if (result.Status is not DevicePairingResultStatus.Paired
+                    and not DevicePairingResultStatus.AlreadyPaired)
+                {
+                    DiscoveryHint.Text = $"Windows pairing was not completed ({result.Status}). The app did not reset or unpair the wearable.";
+                    return;
+                }
+            }
+
+            DiscoveryHint.Text = $"Windows has a Bluetooth bond for {selected.Name}. Connecting over GATT…";
+            var protocolReport = await _connection.ConnectAndInspectAsync(selected.Id, deviceInfo.Id);
+            _connectedDeviceId = _connection.ConnectedBluetoothAddress ?? selected.Id;
+            _connectionLostDeviceId = null;
+            DiscoveryHint.Text = $"Windows bond ready; connected to {selected.Name}. {protocolReport}";
+        }
+        catch (Exception ex)
+        {
+            DiscoveryHint.Text = $"Could not pair/connect to {selected.Name}: {ex.Message}. No factory reset or unpair was requested.";
+            System.Diagnostics.Debug.WriteLine($"Windows BLE pairing error: {ex}");
+        }
+        finally
+        {
+            _pairingDeviceIds.Remove(selected.Id);
+            button.IsEnabled = true;
         }
     }
 

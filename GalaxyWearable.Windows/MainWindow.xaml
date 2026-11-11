@@ -146,6 +146,7 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <TextBlock Text="Available wearables" FontSize="18" FontWeight="SemiBold"
                            VerticalAlignment="Center" />
@@ -199,14 +200,24 @@
                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     </StackPanel>
 
-                                    <FontIcon Grid.Column="2" Glyph="&#xE76C;" FontSize="18"
-                                              VerticalAlignment="Center"
-                                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <Button Grid.Column="2"
+                                            Content="Pair this PC"
+                                            Tag="{Binding}"
+                                            Click="PairThisPc_Click"
+                                            VerticalAlignment="Center"
+                                            MinWidth="112"
+                                            MinHeight="38" />
                                 </Grid>
                             </Border>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
+                <TextBlock Grid.Row="2"
+                           Margin="2,8,2,0"
+                           FontSize="11"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           TextWrapping="Wrap"
+                           Text="Pair this PC creates a separate Windows Bluetooth bond; it does not copy your phone's pairing. The Fit3 firmware has five BLE bond slots, and a new pairing may replace the oldest record if all five are occupied." />
             </Grid>
         </Grid>
 

@@ -11,7 +11,9 @@ Understand the Fit3's publicly observable Bluetooth behavior and determine which
 - [ ] Record advertised local name, address, connectability, signal strength, and manufacturer/service data where available.
 - [ ] Inspect GATT services only after a user explicitly selects a device and Windows grants access.
 - [ ] Compare findings with public, documented research and open-source implementations.
-- [ ] Determine the complete pairing sequence, including pairing confirmation and any companion-specific protocol.
+- [ ] Determine the complete Samsung companion pairing sequence and any companion-specific identity requirements.
+- [x] Add an explicit Windows BLE pairing action that creates a separate OS-managed bond; it does not import or clone a phone bond.
+- [ ] Verify on a physical Fit3 that a second Windows bond is accepted and the existing phone bond remains usable.
 - [ ] Implement reconnect behavior only after a supported connection flow is known.
 
 ## Important distinctions
@@ -21,6 +23,14 @@ Understand the Fit3's publicly observable Bluetooth behavior and determine which
 - BLE advertisement scanning does not reveal all GATT services; services are generally queried after connecting.
 - A service UUID alone does not prove what a proprietary characteristic does.
 - No guessed write commands should be sent to the band. Any protocol implementation should be grounded in public documentation or reproducible observations.
+
+## Separate Windows bond versus phone-bond reuse
+
+The Fit3 firmware's BLE peer-record manager uses a five-entry table. It inserts a new peer at the front and, when the table is already full, shifts out the last entry. Therefore a Windows pairing is a separate bond, not a transfer of the existing phone's LTK/IRK; if all five peer slots are occupied, creating another bond can evict the oldest stored peer. The app requires an explicit confirmation before invoking Windows pairing.
+
+Windows pairing uses the documented `DeviceInformation.Pairing.PairAsync(DevicePairingProtectionLevel.EncryptionAndAuthentication)` API. Windows manages the resulting security credentials in its Bluetooth stack. The app does not export, display, or copy the phone's private keys. Successful BLE pairing still does not prove the Samsung companion identity or that every SAP operation is authorized.
+
+**Physical validation required:** test with the Fit3 and confirm the S26 remains paired and reconnects afterwards. This pairing action has not yet been tested on the user's watch; cancel the confirmation to leave the watch unchanged.
 
 ## Test log
 

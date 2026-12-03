@@ -37,7 +37,7 @@ public sealed partial class MainWindow : Window
         EnsureDesktopShortcut();
         SystemBackdrop = new MicaBackdrop();
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
-        // Start every registered wearable product image loading in the background.
+        // Start every registered app image loading in the background.
         WearableImageCatalog.PreloadAll();
         _discovery.DevicesChanged += Discovery_DevicesChanged;
         _connection.ConnectionStateChanged += Connection_ConnectionStateChanged;

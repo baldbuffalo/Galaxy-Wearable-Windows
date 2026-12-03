@@ -765,8 +765,5 @@ public sealed partial class MainWindow : Window
                         : _devices.Count == 0
                             ? "Choose Find devices to look for nearby Samsung wearables."
                             : $"Found {_devices.Count} likely Samsung wearable(s). Click a device to connect.";
-    }                              ? "Choose Find devices to look for nearby Samsung wearables."
-                                : $"Found {_devices.Count} likely Samsung wearable(s). Click a device to connect.";
-        });
     }
 }

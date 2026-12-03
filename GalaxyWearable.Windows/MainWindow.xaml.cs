@@ -17,6 +17,7 @@ public sealed partial class MainWindow : Window
     private readonly BluetoothDiscoveryService _discovery = new();
     private readonly BluetoothConnectionService _connection = new();
     private readonly DispatcherQueue _dispatcherQueue;
+    private readonly Task _productImagesPreloaded;
     private readonly Dictionary<string, WearableDevice> _devices = new();
     private readonly HashSet<string> _pairingDeviceIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _isRefreshingDevices;
@@ -37,6 +38,8 @@ public sealed partial class MainWindow : Window
         EnsureDesktopShortcut();
         SystemBackdrop = new MicaBackdrop();
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
+        // Start loading the Fit3 render immediately; device cards wait for it before appearing.
+        _productImagesPreloaded = WearableDevice.PreloadProductImagesAsync();
         _discovery.DevicesChanged += Discovery_DevicesChanged;
         _connection.ConnectionStateChanged += Connection_ConnectionStateChanged;
         Closed += async (_, _) =>
@@ -703,55 +706,66 @@ public sealed partial class MainWindow : Window
                 _connectionLostDeviceId = address;
                 _isRefreshingDevices = true;
                 try { DevicesList.SelectedItem = null; }
-                finally { _isRefreshingDevices = false; }
-                var name = _devices.GetValueOrDefault(address)?.Name ?? "your wearable";
-                DiscoveryHint.Text = $"Connection to {name} was lost. Click it to reconnect.";
-            }
-        });
+                finally { _isRefreshingDevices =     private void Discovery_DevicesChanged(object? sender, IReadOnlyList<WearableDevice> devices)
+    {
+        var snapshot = devices.ToArray();
+        _dispatcherQueue.TryEnqueue(() => _ = ApplyDiscoveredDevicesAsync(snapshot));
     }
 
-    private void Discovery_DevicesChanged(object? sender, IReadOnlyList<WearableDevice> devices)
+    private async Task ApplyDiscoveredDevicesAsync(IReadOnlyList<WearableDevice> devices)
     {
-        _dispatcherQueue.TryEnqueue(() =>
+        if (_isClosed)
+            return;
+
+        // The Fit3 image is fetched as the app starts. Don't show the device card
+        // until the shared image has either loaded or failed, avoiding a visible
+        // empty-image-to-product-image transition.
+        if (devices.Any(device => device.HasProductImage))
         {
-            if (_isClosed)
-                return;
+            DiscoveryHint.Text = "Preparing the Galaxy Fit3 image…";
+            await _productImagesPreloaded;
+        }
 
-            // Reconcile against the service snapshot so expired BLE advertisements
-            // disappear from the UI instead of remaining indefinitely.
-            _devices.Clear();
-            foreach (var device in devices)
-                _devices[device.Id] = device;
+        if (_isClosed)
+            return;
 
-            var selectedId = (DevicesList.SelectedItem as WearableDevice)?.Id;
-            var items = _devices.Values.OrderByDescending(device => device.LastSeen).ToArray();
+        // Reconcile against the service snapshot so expired BLE advertisements
+        // disappear from the UI instead of remaining indefinitely.
+        _devices.Clear();
+        foreach (var device in devices)
+            _devices[device.Id] = device;
 
-            _isRefreshingDevices = true;
-            try
-            {
-                DevicesList.ItemsSource = items;
-                if (selectedId is not null)
-                    DevicesList.SelectedItem = items.FirstOrDefault(device => device.Id == selectedId);
-            }
-            finally
-            {
-                _isRefreshingDevices = false;
-            }
+        var selectedId = (DevicesList.SelectedItem as WearableDevice)?.Id;
+        var items = _devices.Values.OrderByDescending(device => device.LastSeen).ToArray();
 
-            if (_devices.Count > 0 && _discovery.IsScanning)
-            {
-                _discovery.Stop();
-                ScanButton.Content = "Find devices";
-            }
+        _isRefreshingDevices = true;
+        try
+        {
+            DevicesList.ItemsSource = items;
+            if (selectedId is not null)
+                DevicesList.SelectedItem = items.FirstOrDefault(device => device.Id == selectedId);
+        }
+        finally
+        {
+            _isRefreshingDevices = false;
+        }
 
-            DiscoveryHint.Text = _connectedDeviceId is not null
-                ? $"Connected to {_devices.GetValueOrDefault(_connectedDeviceId)?.Name ?? "your wearable"}."
-                : _connectingDeviceId is not null
-                    ? $"Connecting to {_devices.GetValueOrDefault(_connectingDeviceId)?.Name ?? "your wearable"}…"
-                    : _connectionLostDeviceId is not null
-                            ? $"Connection to {_devices.GetValueOrDefault(_connectionLostDeviceId)?.Name ?? "your saved wearable"} isn't active. Select it to try again."
-                            : _devices.Count == 0
-                                ? "Choose Find devices to look for nearby Samsung wearables."
+        if (_devices.Count > 0 && _discovery.IsScanning)
+        {
+            _discovery.Stop();
+            ScanButton.Content = "Find devices";
+        }
+
+        DiscoveryHint.Text = _connectedDeviceId is not null
+            ? $"Connected to {_devices.GetValueOrDefault(_connectedDeviceId)?.Name ?? "your wearable"}."
+            : _connectingDeviceId is not null
+                ? $"Connecting to {_devices.GetValueOrDefault(_connectingDeviceId)?.Name ?? "your wearable"}…"
+                : _connectionLostDeviceId is not null
+                        ? $"Connection to {_devices.GetValueOrDefault(_connectionLostDeviceId)?.Name ?? "your saved wearable"} isn't active. Select it to try again."
+                        : _devices.Count == 0
+                            ? "Choose Find devices to look for nearby Samsung wearables."
+                            : $"Found {_devices.Count} likely Samsung wearable(s). Click a device to connect.";
+    }                              ? "Choose Find devices to look for nearby Samsung wearables."
                                 : $"Found {_devices.Count} likely Samsung wearable(s). Click a device to connect.";
         });
     }

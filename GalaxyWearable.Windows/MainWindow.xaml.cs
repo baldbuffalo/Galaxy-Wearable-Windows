@@ -37,8 +37,8 @@ public sealed partial class MainWindow : Window
         EnsureDesktopShortcut();
         SystemBackdrop = new MicaBackdrop();
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
-        // Start the Fit3 image download quietly during startup, without blocking discovery.
-        WearableDevice.PreloadProductImages();
+        // Start every registered wearable product image loading in the background.
+        WearableImageCatalog.PreloadAll();
         _discovery.DevicesChanged += Discovery_DevicesChanged;
         _connection.ConnectionStateChanged += Connection_ConnectionStateChanged;
         Closed += async (_, _) =>

@@ -201,7 +201,7 @@
                                     </StackPanel>
 
                                     <Button Grid.Column="2"
-                                            Content="Pair this PC"
+                                            Content="Set up on this PC"
                                             Tag="{Binding}"
                                             Click="PairThisPc_Click"
                                             VerticalAlignment="Center"
@@ -217,7 +217,7 @@
                            FontSize="11"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                            TextWrapping="Wrap"
-                           Text="Pair this PC creates a separate Windows Bluetooth bond; it does not copy your phone's pairing. The Fit3 firmware has five BLE bond slots, and a new pairing may replace the oldest record if all five are occupied." />
+                           Text="Set up on this PC creates a separate Windows Bluetooth bond, then attempts the Fit3 SAP companion handshake. Windows keeps the bond for automatic reconnect when this app opens again. It does not copy your phone's bond or prove Samsung phone identity; the disconnected-phone indicator may remain until the full Samsung companion setup is implemented and verified. The Fit3 has a limited number of BLE bond slots, so pairing can affect older bonds." />
             </Grid>
         </Grid>
 

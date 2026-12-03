@@ -42,15 +42,27 @@ This is the **SAP transport capability handshake**, not proof of phone identity 
 
 These are transport/discovery capabilities. A successful BLE connection is not the same thing as a Samsung watch believing this PC is an authenticated Galaxy Wearable phone.
 
+## Direct Windows setup and reconnect path
+
+The app now exposes a deliberate **Set up on this PC** action for a reset/unpaired Fit3:
+
+1. Windows performs its normal authenticated Bluetooth LE pairing and stores the resulting bond in the Windows Bluetooth stack.
+2. The app opens the bonded BLE device and attempts the documented SAP capability handshake and read-only WatchInfo request.
+3. The app saves the Windows device identity and BLE address locally. On a later app launch it attempts to reopen that same Windows bond and restart the SAP session.
+
+The app does not export raw LTK/IRK material; Windows owns the bond credentials. This is a new, independent PC bond, not reuse of the S26's existing phone bond.
+
 ## Not implemented / not verified
 
-- Full Samsung-phone identity/pairing emulation and any bond-dependent authorization. The documented SAP capability exchange is implemented, but a successful SAP transport handshake does not mean the PC is authenticated as a Samsung phone.
-- Authenticated/bonded proprietary data channels, key negotiation, or phone identity.
+- Complete Samsung phone-companion initialization, including any required first-run state transition and phone identity behavior.
+- Whether the Fit3 clears its disconnected-phone indicator for a Windows SAP companion session.
+- Extraction/reuse of the existing phone bond from stock Fit3 firmware.
+- Authenticated/bonded proprietary data channels beyond the currently implemented SAP transport capability handshake.
 - Notifications, settings sync, health history, firmware updates, and other companion-app features.
-- Automatic reconnect after a drop.
-- Live testing against a physical Fit3 or any other watch.
+- Automatic recovery from every mid-session disconnect; current saved-device reconnect is attempted on app launch.
+- Physical validation of the new setup/reconnect path on the user's Fit3.
 
-The app must not send guessed proprietary commands or claim phone-like pairing until the handshake is understood and validated against real devices. Standard BLE services can be useful without that proprietary pairing, but they do not reproduce the complete Samsung companion experience.
+A successful Windows Bluetooth bond or SAP transport handshake does not prove that the Fit3 has accepted the PC as its Samsung phone companion. The app must not send guessed `NEW_PHONE`, reset, or initialization commands. The disconnected-phone indicator may remain until the correct companion setup sequence is established and verified.
 
 ## Findings from public protocol research (2026-10-28)
 

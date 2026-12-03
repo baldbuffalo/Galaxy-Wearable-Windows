@@ -38,7 +38,7 @@ public sealed partial class MainWindow : Window
         EnsureDesktopShortcut();
         SystemBackdrop = new MicaBackdrop();
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
-        // Start loading the Fit3 render immediately; device cards wait for it before appearing.
+        // Begin the Fit3 image request during app startup, before the user scans.
         _productImagesPreloaded = WearableDevice.PreloadProductImagesAsync();
         _discovery.DevicesChanged += Discovery_DevicesChanged;
         _connection.ConnectionStateChanged += Connection_ConnectionStateChanged;
@@ -706,7 +706,14 @@ public sealed partial class MainWindow : Window
                 _connectionLostDeviceId = address;
                 _isRefreshingDevices = true;
                 try { DevicesList.SelectedItem = null; }
-                finally { _isRefreshingDevices =     private void Discovery_DevicesChanged(object? sender, IReadOnlyList<WearableDevice> devices)
+                finally { _isRefreshingDevices = false; }
+                var name = _devices.GetValueOrDefault(address)?.Name ?? "your wearable";
+                DiscoveryHint.Text = $"Connection to {name} was lost. Click it to reconnect.";
+            }
+        });
+    }
+
+    private void Discovery_DevicesChanged(object? sender, IReadOnlyList<WearableDevice> devices)
     {
         var snapshot = devices.ToArray();
         _dispatcherQueue.TryEnqueue(() => _ = ApplyDiscoveredDevicesAsync(snapshot));
@@ -717,9 +724,8 @@ public sealed partial class MainWindow : Window
         if (_isClosed)
             return;
 
-        // The Fit3 image is fetched as the app starts. Don't show the device card
-        // until the shared image has either loaded or failed, avoiding a visible
-        // empty-image-to-product-image transition.
+        // If a Fit3 is discovered, wait for the image request started at app launch
+        // before binding the device list. The card therefore appears with its image.
         if (devices.Any(device => device.HasProductImage))
         {
             DiscoveryHint.Text = "Preparing the Galaxy Fit3 image…";

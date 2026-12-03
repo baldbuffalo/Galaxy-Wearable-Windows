@@ -14,21 +14,23 @@ A native Windows companion app aiming to support Samsung Galaxy smartwatches and
 ## Current features
 
 - Scan for likely Samsung wearables using advertised names, Samsung manufacturer data, and standard watch metadata.
-- Select a discovered device and attempt a BLE connection without changing its existing pairing state; connection failure never triggers automatic pairing.
-- Prefer Windows' device identity for reconnection when available, with a Bluetooth-address fallback.
-- Persist the selected BLE address and Windows device identity when available, and attempt to reconnect when Windows Bluetooth is turned back on.
-- Probe documented Fit3 service families and report which vendor-specific channels are visible.
+- Discover nearby wearables and offer an explicit **Set up on this PC** action for a reset/unpaired device.
+- Create a separate Windows-managed Bluetooth bond through the standard Windows pairing flow; Windows, not the app, retains the bond credentials.
+- Save the selected Windows device identity and last-seen BLE address locally, then attempt to reopen that same Windows bond automatically when the app launches again.
+- Keep ordinary BLE connection separate from first-time pairing: selecting an already-configured wearable for inspection does not automatically pair, unpair, or reset it.
 - Negotiate the documented Fit3 SAP capability handshake on service `1A1A` and issue a read-only WatchInfo request when the band initiates the exchange.
 - Enumerate exposed GATT services and characteristics and display their UUIDs/properties.
 - Attempt to turn on the Windows Bluetooth radio before scanning, subject to Windows permissions and hardware support.
 
 ## Important limitations
 
-The app does **not yet impersonate a Galaxy phone**. It attempts a BLE connection without changing the watch's pairing state. A failed connection is not treated as proof that the watch is reset: the watch may still be paired to another phone that is temporarily offline or has Bluetooth disabled. The app must first obtain a reliable, explicit watch setup-state response. Until that reset/initial-setup state is positively identified, it must not invoke Windows pairing or Samsung's `NEW_PHONE` companion command. This does not copy the S26's Bluetooth bond or perform Samsung bond-loss recovery. Reconnection is best-effort and not yet verified on a physical Fit3. Samsung companion authentication, proprietary accessory-protocol handshakes, bonded data channels, notifications/settings sync, health history, and firmware updates remain unimplemented.
+The app's reset/unpaired-device path now supports a direct Windows Bluetooth pairing attempt, followed by the documented Fit3 SAP capability handshake. On later app launches, it attempts to reconnect using the Windows device identity and bond already stored by Windows. The app stores the device identity/address, **not raw LTK/IRK keys**.
 
-Samsung watches do not all expose identical services or use identical pairing flows. Support must be verified per device family and firmware; the Fit3 is our first test target. Public Fit3 reverse-engineering notes indicate that some proprietary channels are bond-gated. Windows cannot automatically reuse the S26's Bluetooth bond, and this app does not claim full phone-like pairing.
+This is not yet a complete Samsung phone-companion implementation. A successful Windows BLE bond or SAP transport handshake does not prove that the Fit3 has accepted the PC as its Samsung phone companion. The app does not extract the existing S26 bond from the watch, clone the phone's keys, or send an unverified `NEW_PHONE` / first-run initialization command. The Fit3 disconnected-phone indicator may therefore remain visible until the remaining Samsung companion setup and status behavior are understood and verified.
 
-See [Fit3 protocol research notes](docs/fit3-protocol-notes.md) for the initial device research, which is explicitly a test case rather than the whole product scope.
+The existing-phone path must remain non-destructive: connecting for inspection does not unpair or reset the watch, and a failed connection is not treated as proof that the watch is reset. Reusing the phone's existing bond from the watch remains a research question; the watch's possession of bond material does not establish that stock firmware exposes it to a Windows app.
+
+**Physical Fit3 testing is required.** In particular, verify that Windows pairing succeeds after a factory reset, that SAP responds, that the PC reconnects after closing/reopening the app, and that the original phone can still reconnect. Pairing creates a separate Windows bond and may consume one of the Fit3's limited peer slots.
 
 ## Requirements
 

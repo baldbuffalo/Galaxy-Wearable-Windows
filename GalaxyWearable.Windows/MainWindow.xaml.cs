@@ -25,6 +25,12 @@ public sealed partial class MainWindow : Window
     private string? _connectionLostDeviceId;
     private bool _isClosed;
 
+    private sealed record SavedWearableConnection(string Address, string? DeviceInformationId, string Name);
+
+    private static string SavedConnectionPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "GalaxyWearable", "saved-wearable.json");
+
     public MainWindow()
     {
         InitializeComponent();
@@ -50,6 +56,10 @@ public sealed partial class MainWindow : Window
                 _connection.Dispose();
             }
         };
+
+        // Windows retains the actual Bluetooth bond. The app stores only the
+        // selected Windows device identity/address so it can reopen that bond.
+        _dispatcherQueue.TryEnqueue(() => _ = TryReconnectSavedWearableAsync());
     }
 
 
@@ -471,6 +481,64 @@ public sealed partial class MainWindow : Window
     }
 
 
+    private static SavedWearableConnection? LoadSavedWearableConnection()
+    {
+        try
+        {
+            if (!File.Exists(SavedConnectionPath))
+                return null;
+            return JsonSerializer.Deserialize<SavedWearableConnection>(File.ReadAllText(SavedConnectionPath));
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Could not read saved wearable connection: {ex}");
+            return null;
+        }
+    }
+
+    private static void SaveWearableConnection(string address, string? deviceInformationId, string name)
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(SavedConnectionPath)!;
+            Directory.CreateDirectory(directory);
+            var saved = new SavedWearableConnection(address, deviceInformationId, name);
+            File.WriteAllText(SavedConnectionPath, JsonSerializer.Serialize(saved));
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Could not save wearable connection: {ex}");
+        }
+    }
+
+    private async Task TryReconnectSavedWearableAsync()
+    {
+        var saved = LoadSavedWearableConnection();
+        if (saved is null || _isClosed || _connectingDeviceId is not null)
+            return;
+
+        _connectingDeviceId = saved.Address;
+        DiscoveryHint.Text = $"Reconnecting to your saved {saved.Name} using its existing Windows Bluetooth bond…";
+        try
+        {
+            var report = await _connection.ConnectAndInspectAsync(saved.Address, saved.DeviceInformationId);
+            _connectedDeviceId = _connection.ConnectedBluetoothAddress ?? saved.Address;
+            _connectionLostDeviceId = null;
+            DiscoveryHint.Text = $"Reconnected to {saved.Name}. Windows reused the PC's saved Bluetooth bond. {report}";
+        }
+        catch (Exception ex)
+        {
+            _connectedDeviceId = null;
+            _connectionLostDeviceId = saved.Address;
+            DiscoveryHint.Text = $"Your saved {saved.Name} is not currently reachable. Turn on Bluetooth, bring it nearby, and choose Find devices to retry. No new pairing or reset was attempted. Details: {ex.Message}";
+            System.Diagnostics.Debug.WriteLine($"Saved wearable reconnect failed: {ex}");
+        }
+        finally
+        {
+            _connectingDeviceId = null;
+        }
+    }
+
     private async void PairThisPc_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Microsoft.UI.Xaml.Controls.Button button
@@ -548,7 +616,8 @@ public sealed partial class MainWindow : Window
             var protocolReport = await _connection.ConnectAndInspectAsync(selected.Id, deviceInfo.Id);
             _connectedDeviceId = _connection.ConnectedBluetoothAddress ?? selected.Id;
             _connectionLostDeviceId = null;
-            DiscoveryHint.Text = $"Windows bond ready; connected to {selected.Name}. {protocolReport}";
+            SaveWearableConnection(_connectedDeviceId, deviceInfo.Id, selected.Name);
+            DiscoveryHint.Text = $"Windows Bluetooth pairing completed and the Fit3 SAP session was attempted for {selected.Name}. The PC's bond is saved for automatic reconnect when this app next opens. {protocolReport}";
         }
         catch (Exception ex)
         {
@@ -606,8 +675,9 @@ public sealed partial class MainWindow : Window
             var protocolReport = await _connection.ConnectAndInspectAsync(selected.Id, selected.DeviceInformationId);
             _connectedDeviceId = _connection.ConnectedBluetoothAddress ?? selected.Id;
             _connectionLostDeviceId = null;
+            SaveWearableConnection(_connectedDeviceId, selected.DeviceInformationId, selected.Name);
 
-            DiscoveryHint.Text = $"Connected to {selected.Name} over BLE. {protocolReport}";
+            DiscoveryHint.Text = $"Connected to {selected.Name} over BLE. This Windows device identity is saved for reconnect on the next app launch. {protocolReport}";
         }
         catch (Exception ex)
         {

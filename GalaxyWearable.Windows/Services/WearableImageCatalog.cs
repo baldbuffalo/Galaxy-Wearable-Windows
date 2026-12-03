@@ -3,18 +3,20 @@ using Microsoft.UI.Xaml.Media.Imaging;
 namespace GalaxyWearable.Windows.Services;
 
 /// <summary>
-/// Central catalogue of product images used by wearable device cards.
-/// Every registered image begins loading when PreloadAll is called at app startup.
+/// App-wide image catalogue. Every registered image starts loading in the
+/// background when PreloadAll is called during application startup.
 /// </summary>
 public static class WearableImageCatalog
 {
     private sealed record ImageDefinition(
         string Key,
         string Uri,
-        IReadOnlyList<string> DeviceNameMarkers);
+        IReadOnlyList<string>? DeviceNameMarkers = null);
 
-    // Add future wearable images here. Each entry is preloaded automatically
-    // at startup and selected by one of its device-name markers.
+    // Register every image used by the app here, not only wearable product
+    // images. All entries are preloaded at startup. DeviceNameMarkers is only
+    // needed when an image should be selected automatically for a device card.
+    // Images for other UI features can be retrieved by their Key with Get().
     private static readonly ImageDefinition[] Definitions =
     {
         new(
@@ -23,14 +25,15 @@ public static class WearableImageCatalog
             new[] { "Fit3", "SM-R390" })
     };
 
-    // Keep one BitmapImage per catalogue entry so startup preloading and card
-    // rendering share the same asynchronous image download and decoded image.
+    // Keep one BitmapImage per entry so startup preloading and UI rendering
+    // share the same asynchronous download and decoded image.
     private static readonly Dictionary<string, BitmapImage> LoadedImages =
         new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Starts loading every registered image. Call on the UI thread after WinUI
-    /// initialization. Downloads continue asynchronously and never block scanning.
+    /// Starts loading every registered app image. Call on the UI thread after
+    /// WinUI initialization. Downloads continue asynchronously and do not block
+    /// window startup, Bluetooth scanning, or device-card creation.
     /// </summary>
     public static void PreloadAll()
     {
@@ -39,8 +42,23 @@ public static class WearableImageCatalog
     }
 
     /// <summary>
-    /// Gets the already-preloaded image associated with a wearable name.
-    /// Returns null when the catalogue has no matching image.
+    /// Gets a preloaded image by its catalogue key. Use this for any app image
+    /// that is not automatically associated with a wearable device name.
+    /// </summary>
+    public static BitmapImage? Get(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+            return null;
+
+        var definition = Definitions.FirstOrDefault(candidate =>
+            string.Equals(candidate.Key, key, StringComparison.OrdinalIgnoreCase));
+
+        return definition is null ? null : GetOrCreateImage(definition);
+    }
+
+    /// <summary>
+    /// Gets the preloaded image associated with a wearable name.
+    /// Returns null when no device-specific image is registered.
     /// </summary>
     public static BitmapImage? GetForDevice(string? deviceName)
     {
@@ -49,10 +67,10 @@ public static class WearableImageCatalog
 
         var normalizedName = deviceName.Replace(" ", string.Empty, StringComparison.OrdinalIgnoreCase);
         var definition = Definitions.FirstOrDefault(candidate =>
-            candidate.DeviceNameMarkers.Any(marker =>
+            candidate.DeviceNameMarkers?.Any(marker =>
                 normalizedName.Contains(
                     marker.Replace(" ", string.Empty, StringComparison.OrdinalIgnoreCase),
-                    StringComparison.OrdinalIgnoreCase)));
+                    StringComparison.OrdinalIgnoreCase)) == true);
 
         return definition is null ? null : GetOrCreateImage(definition);
     }

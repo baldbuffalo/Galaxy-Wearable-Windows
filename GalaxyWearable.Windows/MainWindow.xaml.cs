@@ -559,9 +559,9 @@ public sealed partial class MainWindow : Window
             // slots; when all are occupied, adding another can evict the oldest.
             var confirmation = new Microsoft.UI.Xaml.Controls.ContentDialog
             {
-                Title = "Pair this PC with the wearable?",
-                Content = "Windows will create and store a separate Bluetooth bond for this PC. This does not copy the phone's pairing. The Fit3 firmware keeps up to five BLE peer records; if all slots are full, a new pairing can replace the oldest record. Continue only if that risk is acceptable.",
-                PrimaryButtonText = "Pair this PC",
+                Title = "Set up this PC with the wearable?",
+                Content = "Windows will create and store a separate Bluetooth bond for this PC. The app will then attempt the documented Fit3 SAP companion handshake and save the Windows device identity for reconnecting next time. This does not copy your phone's bond or prove that the Fit3 has accepted this PC as its Samsung phone companion. The Fit3 has a limited number of BLE peer slots, so a new pairing can affect an older bond. Continue only if you are setting up a reset or unpaired watch.",
+                PrimaryButtonText = "Set up",
                 CloseButtonText = "Cancel",
                 DefaultButton = Microsoft.UI.Xaml.Controls.ContentDialogButton.Close,
                 XamlRoot = DevicesList.XamlRoot

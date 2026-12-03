@@ -14,7 +14,11 @@ Understand the Fit3's publicly observable Bluetooth behavior and determine which
 - [ ] Determine the complete Samsung companion pairing sequence and any companion-specific identity requirements.
 - [x] Add an explicit Windows BLE pairing action that creates a separate OS-managed bond; it does not import or clone a phone bond.
 - [ ] Verify on a physical Fit3 that a second Windows bond is accepted and the existing phone bond remains usable.
-- [ ] Implement reconnect behavior only after a supported connection flow is known.
+- [x] Save the Windows device identity/address after a successful setup or connection.
+- [x] Attempt to reconnect to the saved Windows bond when the app launches.
+- [ ] Verify automatic reconnect on the physical Fit3 after closing and reopening the app.
+- [ ] Verify the Fit3's disconnected-phone indicator behavior after a Windows SAP session.
+- [ ] Implement and verify the remaining Samsung first-run companion initialization without guessing proprietary commands.
 
 ## Important distinctions
 
@@ -30,7 +34,7 @@ The Fit3 firmware's BLE peer-record manager uses a five-entry table. It inserts 
 
 Windows pairing uses the documented `DeviceInformation.Pairing.PairAsync(DevicePairingProtectionLevel.EncryptionAndAuthentication)` API. Windows manages the resulting security credentials in its Bluetooth stack. The app does not export, display, or copy the phone's private keys. Successful BLE pairing still does not prove the Samsung companion identity or that every SAP operation is authorized.
 
-**Physical validation required:** test with the Fit3 and confirm the S26 remains paired and reconnects afterwards. This pairing action has not yet been tested on the user's watch; cancel the confirmation to leave the watch unchanged.
+**Physical validation required:** the direct Windows setup and saved-bond reconnect path has not yet been tested on the user's Fit3. After resetting the watch, use **Set up on this PC**, complete the Windows pairing prompt, and record whether the SAP capability handshake succeeds. Then close/reopen the app and verify it reconnects without another pairing prompt. Also verify whether the Fit3's disconnected-phone indicator clears and whether the S26 can still pair/reconnect. Windows pairing creates a separate bond; it does not clone the S26's existing LTK/IRK.
 
 ## Test log
 

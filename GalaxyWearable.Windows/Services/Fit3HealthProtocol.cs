@@ -74,6 +74,25 @@ public static class Fit3HealthProtocol
         return false;
     }
 
+    public static byte[]? TryCreateEmptyRequestDataResponse(byte[] message)
+    {
+        // Samsung's companion returns a sequence-numbered empty response when the
+        // band requests phone-originated records. Our initial bridge is band -> Health Connect.
+        if (message.Length < 4 || message[0] != RequestDataCommand || message[1] != SequenceParameter)
+            return null;
+
+        var sequence = BinaryPrimitives.ReadUInt16LittleEndian(message.AsSpan(2, 2));
+        if (sequence == 0)
+            return null;
+
+        return new byte[]
+        {
+            0x43, 0xE0,
+            (byte)(sequence & 0xFF), (byte)(sequence >> 8),
+            0x04, 0x02, 0x01, 0x01
+        };
+    }
+
     public static bool IsSyncDataRequest(byte[] message)
     {
         return message.Length >= 6
@@ -195,8 +214,15 @@ public static class Fit3HealthProtocol
 
             if (count.Value > 0)
             {
-                var item = new StepInterval(startMilliseconds, checked(startMilliseconds + 60_000L), count.Value);
-                parsed[startMilliseconds] = item;
+                // Fit3 pedometer records are minute bins. Canonicalise their timestamps so
+                // replayed/corrected packets for the same minute upsert one Health Connect row.
+                var minuteStart = startMilliseconds / 60_000L * 60_000L;
+                var duration = durationMilliseconds is > 0 and <= 60_000
+                    ? durationMilliseconds
+                    : 60_000;
+                var item = new StepInterval(minuteStart, checked(minuteStart + duration), count.Value);
+                if (!parsed.TryGetValue(minuteStart, out var previous) || item.Count > previous.Count)
+                    parsed[minuteStart] = item;
             }
 
             recordsRead++;

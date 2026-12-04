@@ -92,6 +92,45 @@ jobs:
             $otherFiles | ForEach-Object { Write-Host "Unexpected external file: $($_.FullName)" }
             throw "Single-file publish produced external files; refusing to publish an EXE that may be incomplete."
           }
+      
+      - name: Set up Java for Android build
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6.3.0
+        with:
+          gradle-version: "9.6.0"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4.0.4
+
+      - name: Install Android API 36
+        shell: pwsh
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Build Samsung Health Connect bridge APK
+        shell: pwsh
+        run: |
+          gradle --no-daemon -p android-health-bridge :app:assembleDebug
+          if ($LASTEXITCODE -ne 0) {
+            throw "Android Health Bridge APK build failed."
+          }
+
+      - name: Verify and stage Android bridge APK
+        shell: pwsh
+        run: |
+          $apk = "android-health-bridge/app/build/outputs/apk/debug/app-debug.apk"
+          if (!(Test-Path $apk)) {
+            throw "Android Health Bridge APK was not produced at $apk"
+          }
+          $destination = "dist/GalaxyWearable-Windows/android"
+          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          Copy-Item $apk (Join-Path $destination "GalaxyWearable-Health-Bridge.apk") -Force
+          Get-FileHash (Join-Path $destination "GalaxyWearable-Health-Bridge.apk") -Algorithm SHA256 | Format-List
 
       - name: Remove previous releases and all tags
         shell: pwsh
@@ -135,9 +174,10 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: build-${{ github.run_number }}
-          name: Galaxy Wearable Windows build ${{ github.run_number }}
+          name: Galaxy Wearable Windows + Health Bridge build ${{ github.run_number }}
           target_commitish: main
           make_latest: true
           generate_release_notes: true
           files: |
             dist/GalaxyWearable-Windows/win-x64/GalaxyWearable.Windows.exe
+            dist/GalaxyWearable-Windows/android/GalaxyWearable-Health-Bridge.apk

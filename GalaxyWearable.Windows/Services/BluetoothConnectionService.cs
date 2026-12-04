@@ -38,6 +38,8 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
     private readonly List<string> _sapDiagnostics = new();
     private int _sapTransportMtu;
     private int _sapHandshakeStarted;
+    private volatile bool _sapNotificationCapabilityReceived;
+    private CancellationTokenSource? _sapSessionCancellation;
     private bool _sapWatchInfoRequestSent;
     private OobeStage _sapOobeStage = OobeStage.Idle;
     private volatile bool _sapWatchInfoResponseReceived;
@@ -257,6 +259,10 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
         _sapWatchInfoRequestSent = false;
         _sapWatchInfoResponseReceived = false;
         _sapDeviceStatusRequestSent = false;
+        _sapNotificationCapabilityReceived = false;
+        _sapSessionCancellation?.Cancel();
+        _sapSessionCancellation?.Dispose();
+        _sapSessionCancellation = new CancellationTokenSource();
         _sapOobeStage = OobeStage.AwaitingCapability;
         _sapHandshakeCompleted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _sapResponseReceived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -349,6 +355,8 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
                 AddSapDiagnostic($"• SAP frame received from service {serviceId}: {Convert.ToHexString(message)}");
                 if (serviceId == 1)
                     await HandleSapOobeResponseAsync(message);
+                else if (serviceId == 7)
+                    HandleSapNotificationResponse(message);
             }
             else
                 AddSapDiagnostic($"• SAP notification received ({bytes.Length} bytes); it was not a recognized capability request or valid single-frame message.");
@@ -398,9 +406,10 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
             }
             case 0x44 when _sapOobeStage == OobeStage.WaitingForUserAgreement:
                 _sapOobeStage = OobeStage.Complete;
-                AddSapDiagnostic("• Fit3 first-run OOBE sequence completed successfully (WatchInfo, Device Status, initial settings, user agreement).");
-                _sapResponseReceived?.TrySetResult(true);
+                AddSapDiagnostic("• Fit3 acknowledged the final first-run user-agreement step.");
                 await SendPostSetupSyncAsync();
+                AddSapDiagnostic("• Fit3 first-run OOBE sequence completed successfully (WatchInfo, Device Status, initial settings, user agreement) and post-setup initialization was sent.");
+                _sapResponseReceived?.TrySetResult(true);
                 break;
 
             default:
@@ -437,20 +446,76 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
         var localeId = GetSamsungLocaleId();
         try
         {
+            // Match the companion's post-OOBE initialization: language, call-agent
+            // enablement, then a short pause before requesting battery state.
             var languageMessage = new byte[] { 0x01, 0x04, (byte)(localeId & 0xff), (byte)(localeId >> 8) };
             var languageStatus = await WriteSapBytesAsync(EncodeSapSingleFrame(11, languageMessage, _sapTransportMtu));
             AddSapDiagnostic(languageStatus == GattCommunicationStatus.Success
-                ? "• Sent the documented post-setup language synchronization."
+                ? "• Sent post-setup language synchronization."
                 : $"• Post-setup language synchronization failed: {languageStatus}.");
 
+            var callStatus = await WriteSapBytesAsync(EncodeSapSingleFrame(3, new byte[] { 0x08, 0x01 }, _sapTransportMtu));
+            AddSapDiagnostic(callStatus == GattCommunicationStatus.Success
+                ? "• Enabled the Fit3 call-notification agent."
+                : $"• Fit3 call-notification agent enablement failed: {callStatus}.");
+
+            await Task.Delay(TimeSpan.FromMilliseconds(300));
             var batteryStatus = await WriteSapBytesAsync(EncodeSapSingleFrame(11, new byte[] { 0x02 }, _sapTransportMtu));
             AddSapDiagnostic(batteryStatus == GattCommunicationStatus.Success
-                ? "• Requested the documented post-setup battery status."
-                : $"• Post-setup battery request failed: {batteryStatus}.");
+                ? "• Requested the initial Fit3 battery status."
+                : $"• Initial Fit3 battery request failed: {batteryStatus}.");
         }
         catch (Exception ex)
         {
-            AddSapDiagnostic($"• Post-setup synchronization could not be encoded or sent: {ex.Message}");
+            AddSapDiagnostic($"• Post-setup initialization could not be fully sent: {DescribeException(ex)}");
+        }
+    }
+
+    private void HandleSapNotificationResponse(byte[] message)
+    {
+        // Agent 7's capability response is message ID 13. Receiving it confirms
+        // that the notification provider has initialized for this SAP session.
+        if (message.Length < 2 || (message[0] & 0x3f) != 13)
+            return;
+
+        _sapNotificationCapabilityReceived = true;
+        AddSapDiagnostic("• Fit3 notification-agent capability response received.");
+    }
+
+    private async Task RequestNotificationCapabilityAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            // The verified companion flow sends this shortly after SAP negotiation,
+            // independently of the four-message OOBE exchange.
+            await Task.Delay(TimeSpan.FromMilliseconds(650), cancellationToken);
+            for (var attempt = 1; attempt <= 3; attempt++)
+            {
+                if (cancellationToken.IsCancellationRequested || _sapNotificationCapabilityReceived)
+                    return;
+
+                var status = await WriteSapBytesAsync(
+                    EncodeSapSingleFrame(7, new byte[] { 0x0d }, _sapTransportMtu));
+                AddSapDiagnostic(status == GattCommunicationStatus.Success
+                    ? $"• Sent Fit3 notification-agent capability request (attempt {attempt}/3)."
+                    : $"• Fit3 notification-agent capability request {attempt}/3 failed: {status}.");
+
+                if (status != GattCommunicationStatus.Success || attempt == 3)
+                    continue;
+
+                await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+            }
+
+            if (!_sapNotificationCapabilityReceived)
+                AddSapDiagnostic("• No notification-agent capability response arrived; OOBE completion remains independently verifiable.");
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected when the BLE session is closed or replaced.
+        }
+        catch (Exception ex)
+        {
+            AddSapDiagnostic($"• Notification-agent initialization failed: {DescribeException(ex)}");
         }
     }
 
@@ -526,6 +591,12 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
 
         try
         {
+            // Companion apps allow the band to process the raw 0x15 capability
+            // reply before sending the first framed OOBE request.
+            var cancellationToken = _sapSessionCancellation?.Token ?? CancellationToken.None;
+            _ = RequestNotificationCapabilityAsync(cancellationToken);
+            await Task.Delay(TimeSpan.FromMilliseconds(220), cancellationToken);
+
             // Begin the documented Fit3 OOBE sequence with the WatchInfo request.
             _sapOobeStage = OobeStage.WaitingForWatchInfo;
             byte[] watchInfo = { 0x01, 0x04, 0x02, 0x00, 0x00, 0x00, 0x05, 0x00, 0x0e };
@@ -821,6 +892,10 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
         _sapWatchInfoRequestSent = false;
         _sapWatchInfoResponseReceived = false;
         _sapDeviceStatusRequestSent = false;
+        _sapNotificationCapabilityReceived = false;
+        _sapSessionCancellation?.Cancel();
+        _sapSessionCancellation?.Dispose();
+        _sapSessionCancellation = null;
         _sapOobeStage = OobeStage.Idle;
         _sapTransportMtu = 0;
         lock (_sapDiagnostics)
@@ -887,6 +962,10 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
         _sapWatchInfoRequestSent = false;
         _sapWatchInfoResponseReceived = false;
         _sapDeviceStatusRequestSent = false;
+        _sapNotificationCapabilityReceived = false;
+        _sapSessionCancellation?.Cancel();
+        _sapSessionCancellation?.Dispose();
+        _sapSessionCancellation = null;
         _sapTransportMtu = 0;
 
         foreach (var service in _services)

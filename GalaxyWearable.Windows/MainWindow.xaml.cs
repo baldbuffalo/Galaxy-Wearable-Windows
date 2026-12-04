@@ -28,6 +28,9 @@ public sealed partial class MainWindow : Window
     private bool _isClosed;
     private bool _hasCompletedFit3Setup;
     private SavedWearableConnection? _savedWearableConnection;
+    private readonly HealthConnectBridgeClient _healthConnectBridge = new();
+    private string _healthBridgeEndpoint = "http://127.0.0.1:18765";
+    private bool _healthBridgeConnected;
 
     private sealed record SavedWearableConnection(string Address, string? DeviceInformationId, string Name, bool SetupCompleted);
 
@@ -43,6 +46,10 @@ public sealed partial class MainWindow : Window
         SystemBackdrop = new MicaBackdrop();
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
         _connection.ConfirmOobeUserAgreementAsync = ConfirmFit3UserAgreementAsync;
+        _healthBridgeEndpoint = ReadHealthBridgeEndpoint();
+        HealthBridgeEndpointTextBox.Text = _healthBridgeEndpoint;
+        _connection.ImportHealthStepsAsync = ImportFit3StepsToHealthConnectAsync;
+        _connection.HealthSyncStatusChanged += Connection_HealthSyncStatusChanged;
         // Start every registered app image loading in the background.
         WearableImageCatalog.PreloadAll();
         _discovery.DevicesChanged += Discovery_DevicesChanged;
@@ -52,6 +59,8 @@ public sealed partial class MainWindow : Window
             _isClosed = true;
             _discovery.DevicesChanged -= Discovery_DevicesChanged;
             _connection.ConnectionStateChanged -= Connection_ConnectionStateChanged;
+            _connection.HealthSyncStatusChanged -= Connection_HealthSyncStatusChanged;
+            _connection.ImportHealthStepsAsync = null;
             _discovery.Dispose();
 
             try
@@ -224,6 +233,165 @@ public sealed partial class MainWindow : Window
             HomeConnectionStatus.Text = "Reconnect failed";
             HomeStatusDetail.Text = ex.Message;
         }
+    }
+
+    private static string HealthBridgeEndpointPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "GalaxyWearable", "health-bridge-endpoint.txt");
+
+    private static string ReadHealthBridgeEndpoint()
+    {
+        try
+        {
+            var path = HealthBridgeEndpointPath;
+            if (File.Exists(path))
+            {
+                var saved = File.ReadAllText(path).Trim();
+                if (Uri.TryCreate(saved, UriKind.Absolute, out var uri)
+                    && uri.Scheme is "http" or "https")
+                    return saved;
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Could not read Health Bridge endpoint: {ex}");
+        }
+
+        return "http://127.0.0.1:18765";
+    }
+
+    private void SaveHealthBridgeEndpoint(string endpoint)
+    {
+        try
+        {
+            var path = HealthBridgeEndpointPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, endpoint);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Could not save Health Bridge endpoint: {ex}");
+        }
+    }
+
+    private async void TestHealthBridge_Click(object sender, RoutedEventArgs e)
+    {
+        await TestHealthBridgeConnectionAsync();
+    }
+
+    private async Task<bool> TestHealthBridgeConnectionAsync()
+    {
+        var endpoint = HealthBridgeEndpointTextBox.Text.Trim();
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)
+            || uri.Scheme is not ("http" or "https")
+            || string.IsNullOrWhiteSpace(uri.Host))
+        {
+            _healthBridgeConnected = false;
+            UpdateHealthSyncStatus("Enter a valid Android bridge URL, for example http://127.0.0.1:18765.");
+            return false;
+        }
+
+        _healthBridgeEndpoint = endpoint.TrimEnd('/');
+        SaveHealthBridgeEndpoint(_healthBridgeEndpoint);
+        TestHealthBridgeButton.IsEnabled = false;
+        try
+        {
+            var status = await _healthConnectBridge.GetStatusAsync(_healthBridgeEndpoint);
+            _healthBridgeConnected = status.Ok && status.HealthConnectAvailable && status.StepsWriteGranted;
+            if (!status.HealthConnectAvailable)
+            {
+                UpdateHealthSyncStatus("Android bridge found, but Health Connect is unavailable. Install or enable the Health Connect provider in the Android environment.");
+                return false;
+            }
+
+            if (!status.StepsWriteGranted)
+            {
+                UpdateHealthSyncStatus("Android bridge found, but Steps write permission has not been granted. Open the Health Bridge APK and grant permission.");
+                return false;
+            }
+
+            UpdateHealthSyncStatus("Android Health Connect bridge connected. Steps write permission is ready. Enable Samsung Health read access to Steps under Settings → Health Connect.");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _healthBridgeConnected = false;
+            UpdateHealthSyncStatus($"Could not reach the Android Health Bridge at {_healthBridgeEndpoint}: {ex.Message}. Start the APK bridge and run adb forward tcp:18765 tcp:18765.");
+            return false;
+        }
+        finally
+        {
+            TestHealthBridgeButton.IsEnabled = true;
+        }
+    }
+
+    private async void SyncHealthNow_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await TestHealthBridgeConnectionAsync())
+            return;
+
+        SyncHealthNowButton.IsEnabled = false;
+        try
+        {
+            await _connection.RequestHealthSyncAsync();
+        }
+        finally
+        {
+            SyncHealthNowButton.IsEnabled = true;
+        }
+    }
+
+    private async Task<bool> ImportFit3StepsToHealthConnectAsync(
+        IReadOnlyList<Fit3HealthProtocol.StepInterval> intervals)
+    {
+        if (intervals.Count == 0)
+            return true;
+
+        try
+        {
+            var result = await _healthConnectBridge.ImportStepsAsync(
+                _healthBridgeEndpoint,
+                _connection.ConnectedBluetoothAddress ?? "Fit3",
+                intervals);
+
+            var successful = result.Ok && result.AcceptedRecords == intervals.Count;
+            if (successful)
+            {
+                _healthBridgeConnected = true;
+                UpdateHealthSyncStatus($"Health Connect accepted {result.AcceptedRecords} Fit3 step intervals. Samsung Health can import them once its Steps read permission is enabled.");
+                return true;
+            }
+
+            UpdateHealthSyncStatus(result.Error
+                ?? $"Health Connect accepted {result.AcceptedRecords} of {intervals.Count} step intervals. The Fit3 batch was not acknowledged.");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            _healthBridgeConnected = false;
+            UpdateHealthSyncStatus($"Health Connect import failed: {ex.Message}. The Fit3 batch was not acknowledged and can be retried.");
+            return false;
+        }
+    }
+
+    private void Connection_HealthSyncStatusChanged(string status)
+    {
+        UpdateHealthSyncStatus(status);
+    }
+
+    private void UpdateHealthSyncStatus(string status)
+    {
+        _dispatcherQueue.TryEnqueue(() =>
+        {
+            if (_isClosed)
+                return;
+
+            HealthSyncStatusText.Text = status.StartsWith("Saved ", StringComparison.OrdinalIgnoreCase)
+                || status.StartsWith("Health Connect accepted", StringComparison.OrdinalIgnoreCase)
+                ? "Fit3 data saved to Health Connect"
+                : _healthBridgeConnected ? "Health Connect bridge connected" : "Health sync status";
+            HealthSyncDetailText.Text = status;
+        });
     }
 
     private async Task<bool> ConfirmFit3UserAgreementAsync()

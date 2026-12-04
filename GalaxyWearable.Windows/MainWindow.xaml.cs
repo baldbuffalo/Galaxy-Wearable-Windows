@@ -11,6 +11,7 @@ using global::Windows.Devices.Radios;
 using global::Windows.Devices.Bluetooth;
 using global::Windows.Devices.Enumeration;
 using System.Runtime.InteropServices;
+using WinRT.Interop;
 
 namespace GalaxyWearable.Windows;
 
@@ -19,6 +20,7 @@ public sealed partial class MainWindow : Window
     private readonly BluetoothDiscoveryService _discovery = new();
     private readonly BluetoothConnectionService _connection = new();
     private readonly DispatcherQueue _dispatcherQueue;
+    private readonly SystemTrayService _systemTray;
     private readonly Dictionary<string, WearableDevice> _devices = new();
     private readonly HashSet<string> _pairingDeviceIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _isRefreshingDevices;
@@ -42,6 +44,7 @@ public sealed partial class MainWindow : Window
         EnsureDesktopShortcut();
         SystemBackdrop = new MicaBackdrop();
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
+        _systemTray = new SystemTrayService(WindowNative.GetWindowHandle(this), ShowFromSystemTray, ExitFromSystemTray);
         _connection.ConfirmOobeUserAgreementAsync = ConfirmFit3UserAgreementAsync;
         _connection.HealthSyncStatusChanged += Connection_HealthSyncStatusChanged;
         // Start every registered app image loading in the background.
@@ -50,6 +53,7 @@ public sealed partial class MainWindow : Window
         _connection.ConnectionStateChanged += Connection_ConnectionStateChanged;
         Closed += async (_, _) =>
         {
+            _systemTray.Dispose();
             _isClosed = true;
             _discovery.DevicesChanged -= Discovery_DevicesChanged;
             _connection.ConnectionStateChanged -= Connection_ConnectionStateChanged;
@@ -70,6 +74,18 @@ public sealed partial class MainWindow : Window
         // Do not modify saved state at startup. Restore the home screen only when a
         // previously completed Fit3 setup still has a Windows Bluetooth bond.
         _dispatcherQueue.TryEnqueue(async () => await RestoreSavedWearableAsync());
+    }
+
+    private void ShowFromSystemTray()
+    {
+        _systemTray.RestoreWindow();
+        Activate();
+    }
+
+    private void ExitFromSystemTray()
+    {
+        _systemTray.AllowExit();
+        Close();
     }
 
     private async Task RestoreSavedWearableAsync()

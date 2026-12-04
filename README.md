@@ -42,6 +42,10 @@ The existing-phone path must remain non-destructive: connecting for inspection d
 - Visual Studio 2022 with the **WinUI application development** workload and Windows App SDK support
 - Bluetooth LE-capable hardware for live discovery and connection
 
+## Running in the background
+
+Closing the main window hides Galaxy Wearable to the Windows notification area instead of terminating the process. The tray icon can reopen the window or explicitly exit the app. While the app remains running, its Bluetooth service and Windows GATT session stay alive; the service requests `GattSession.MaintainConnection` when Windows reports that capability for the Fit3.
+
 ## Build
 
 Open `GalaxyWearable.Windows.sln` in Visual Studio, restore NuGet packages, select the `x64` configuration, and run the `GalaxyWearable.Windows` project. Bluetooth discovery requires Bluetooth to be enabled in Windows. The GitHub Actions workflow publishes a self-contained x64 executable to each successful `build-*` release; ARM64 is listed as a project RID but is not currently published by CI.

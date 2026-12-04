@@ -415,9 +415,15 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
         {
             var frame = EncodeSapSingleFrame(1, message, _sapTransportMtu);
             var status = await WriteSapBytesAsync(frame);
-            AddSapDiagnostic(status == GattCommunicationStatus.Success
-                ? $"• Sent documented {description} message."
-                : $"• {description} write failed: {status}.");
+            if (status == GattCommunicationStatus.Success)
+            {
+                AddSapDiagnostic($"• Sent documented {description} message.");
+            }
+            else
+            {
+                AddSapDiagnostic($"• {description} write failed: {status}.");
+                _sapResponseReceived?.TrySetResult(false);
+            }
         }
         catch (Exception ex)
         {
@@ -513,7 +519,8 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
         if (_sapTransportMtu < 17 || _sapTransportMtu > 4096)
         {
             AddSapDiagnostic("• The advertised SAP transport MTU is outside the supported 17–4096 byte range; WatchInfo was not sent.");
-            _sapHandshakeCompleted?.TrySetResult(true);
+            _sapHandshakeCompleted?.TrySetResult(false);
+            _sapResponseReceived?.TrySetResult(false);
             return;
         }
 
@@ -525,9 +532,17 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
             var frame = EncodeSapSingleFrame(1, watchInfo, _sapTransportMtu);
             var watchInfoStatus = await WriteSapBytesAsync(frame);
             _sapWatchInfoRequestSent = watchInfoStatus == GattCommunicationStatus.Success;
-            AddSapDiagnostic(_sapWatchInfoRequestSent
-                ? "• Sent read-only WatchInfo request; waiting for the band response."
-                : $"• WatchInfo request write failed: {watchInfoStatus}.");
+            if (_sapWatchInfoRequestSent)
+            {
+                AddSapDiagnostic("• Sent WatchInfo request; waiting for the band response.");
+            }
+            else
+            {
+                AddSapDiagnostic($"• WatchInfo request write failed: {watchInfoStatus}.");
+                _sapHandshakeCompleted?.TrySetResult(false);
+                _sapResponseReceived?.TrySetResult(false);
+                return;
+            }
         }
         catch (Exception ex)
         {
@@ -806,6 +821,7 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
         _sapWatchInfoRequestSent = false;
         _sapWatchInfoResponseReceived = false;
         _sapDeviceStatusRequestSent = false;
+        _sapOobeStage = OobeStage.Idle;
         _sapTransportMtu = 0;
         lock (_sapDiagnostics)
             _sapDiagnostics.Clear();

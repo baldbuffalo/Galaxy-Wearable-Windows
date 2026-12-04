@@ -26,6 +26,8 @@ public sealed partial class MainWindow : Window
     private string? _connectedDeviceId;
     private string? _connectionLostDeviceId;
     private bool _isClosed;
+    private bool _hasCompletedFit3Setup;
+    private SavedWearableConnection? _savedWearableConnection;
 
     private sealed record SavedWearableConnection(string Address, string? DeviceInformationId, string Name, bool SetupCompleted);
 
@@ -63,13 +65,174 @@ public sealed partial class MainWindow : Window
             }
         };
 
-        // Saved wearable state is deliberately untouched at startup. It is checked only when setup is requested.
+        // Do not modify saved state at startup. Restore the home screen only when a
+        // previously completed Fit3 setup still has a Windows Bluetooth bond.
+        _dispatcherQueue.TryEnqueue(async () => await RestoreSavedWearableAsync());
     }
 
+    private async Task RestoreSavedWearableAsync()
+    {
+        var saved = ReadSavedWearableConnection();
+        if (saved is not { SetupCompleted: true }
+            || string.IsNullOrWhiteSpace(saved.Address)
+            || string.IsNullOrWhiteSpace(saved.Name))
+            return;
 
+        _savedWearableConnection = saved;
+        DeviceInformation? deviceInfo = null;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(saved.DeviceInformationId))
+                deviceInfo = await DeviceInformation.CreateFromIdAsync(saved.DeviceInformationId);
+
+            if (deviceInfo is null || !deviceInfo.Pairing.IsPaired)
+            {
+                var pairedDevices = await DeviceInformation.FindAllAsync(
+                    BluetoothLEDevice.GetDeviceSelectorFromPairingState(true));
+                deviceInfo = pairedDevices.FirstOrDefault(info =>
+                    IsGalaxyFit3Name(info.Name)
+                    && (string.Equals(info.Id, saved.DeviceInformationId, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(info.Name, saved.Name, StringComparison.OrdinalIgnoreCase)));
+            }
+
+            if (deviceInfo is null || !deviceInfo.Pairing.IsPaired)
+            {
+                DiscoveryHint.Text = "A completed Fit3 setup record exists, but Windows does not currently report its Bluetooth pairing. Choose Find devices to check nearby wearables.";
+                return;
+            }
+
+            _hasCompletedFit3Setup = true;
+            ShowHomePage(saved.Name);
+            await ConnectSavedWearableAsync(saved, deviceInfo);
+        }
+        catch (Exception ex)
+        {
+            // Keep the completed record and Windows bond. A failed reconnect is not
+            // evidence that setup was incomplete, and startup must remain non-destructive.
+            _hasCompletedFit3Setup = true;
+            ShowHomePage(saved.Name);
+            HomeConnectionStatus.Text = "Paired · Not connected";
+            HomeConnectionIndicator.Fill = (Brush)Application.Current.Resources["SystemFillColorCautionBrush"];
+            HomeStatusDetail.Text = $"Windows still has the saved setup, but the live connection failed: {ex.Message}";
+            System.Diagnostics.Debug.WriteLine($"Saved Fit3 reconnect failed: {ex}");
+        }
+    }
+
+    private async Task ConnectSavedWearableAsync(SavedWearableConnection saved, DeviceInformation deviceInfo)
+    {
+        if (_connectingDeviceId is not null)
+            return;
+
+        _connectingDeviceId = saved.Address;
+        HomeConnectionStatus.Text = "Connecting…";
+        HomeConnectionIndicator.Fill = (Brush)Application.Current.Resources["SystemFillColorCautionBrush"];
+        HomeStatusDetail.Text = "Opening the saved Windows Bluetooth pairing and starting the Fit3 companion session.";
+        ReconnectButton.IsEnabled = false;
+
+        try
+        {
+            var protocolReport = await _connection.ConnectAndInspectAsync(saved.Address, deviceInfo.Id);
+            _connectedDeviceId = _connection.ConnectedBluetoothAddress ?? saved.Address;
+            _connectionLostDeviceId = null;
+
+            if (_connection.IsConnected)
+            {
+                HomeConnectionStatus.Text = "Connected";
+                HomeConnectionIndicator.Fill = (Brush)Application.Current.Resources["SystemFillColorSuccessBrush"];
+                HomeStatusDetail.Text = protocolReport.Contains(
+                    "Fit3 first-run OOBE sequence completed successfully", StringComparison.OrdinalIgnoreCase)
+                    ? "The Fit3 companion session is active and the band confirmed its setup sequence."
+                    : "The Windows Bluetooth link is active. Some companion services may not be responding yet.";
+            }
+            else
+            {
+                HomeConnectionStatus.Text = "Paired · Not connected";
+                HomeConnectionIndicator.Fill = (Brush)Application.Current.Resources["SystemFillColorCautionBrush"];
+                HomeStatusDetail.Text = "Windows still has the completed pairing, but the Fit3 did not establish an active BLE connection. Select Reconnect to try again.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _connectedDeviceId = null;
+            _connectionLostDeviceId = saved.Address;
+            HomeConnectionStatus.Text = "Paired · Not connected";
+            HomeConnectionIndicator.Fill = (Brush)Application.Current.Resources["SystemFillColorCautionBrush"];
+            HomeStatusDetail.Text = $"The saved Windows pairing is still available, but connection failed: {ex.Message}";
+            System.Diagnostics.Debug.WriteLine($"Fit3 reconnect attempt failed: {ex}");
+        }
+        finally
+        {
+            _connectingDeviceId = null;
+            ReconnectButton.IsEnabled = true;
+        }
+    }
+
+    private void ShowHomePage(string deviceName)
+    {
+        HomeDeviceName.Text = deviceName;
+        HomeDeviceImage.Source = WearableImageCatalog.GetForDevice(deviceName);
+        MainPage.Visibility = Visibility.Collapsed;
+        UpdatesPage.Visibility = Visibility.Collapsed;
+        HomePage.Visibility = Visibility.Visible;
+    }
+
+    private void BackToDevices_Click(object sender, RoutedEventArgs e)
+    {
+        HomePage.Visibility = Visibility.Collapsed;
+        UpdatesPage.Visibility = Visibility.Collapsed;
+        MainPage.Visibility = Visibility.Visible;
+    }
+
+    private async void ReconnectSavedDevice_Click(object sender, RoutedEventArgs e)
+    {
+        var saved = _savedWearableConnection ?? ReadSavedWearableConnection();
+        if (saved is not { SetupCompleted: true })
+        {
+            HomeConnectionStatus.Text = "Setup record not found";
+            HomeStatusDetail.Text = "Set up the Fit3 on this PC again from My devices.";
+            return;
+        }
+
+        try
+        {
+            DeviceInformation? deviceInfo = null;
+            if (!string.IsNullOrWhiteSpace(saved.DeviceInformationId))
+                deviceInfo = await DeviceInformation.CreateFromIdAsync(saved.DeviceInformationId);
+
+            if (deviceInfo is null || !deviceInfo.Pairing.IsPaired)
+            {
+                var pairedDevices = await DeviceInformation.FindAllAsync(
+                    BluetoothLEDevice.GetDeviceSelectorFromPairingState(true));
+                deviceInfo = pairedDevices.FirstOrDefault(info =>
+                    IsGalaxyFit3Name(info.Name)
+                    && (string.Equals(info.Id, saved.DeviceInformationId, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(info.Name, saved.Name, StringComparison.OrdinalIgnoreCase)));
+            }
+
+            if (deviceInfo is null || !deviceInfo.Pairing.IsPaired)
+            {
+                HomeConnectionStatus.Text = "Not paired in Windows";
+                HomeStatusDetail.Text = "Windows no longer reports the saved Fit3 Bluetooth pairing. Use My devices to set it up again.";
+                return;
+            }
+
+            _hasCompletedFit3Setup = true;
+            await ConnectSavedWearableAsync(saved, deviceInfo);
+        }
+        catch (Exception ex)
+        {
+            HomeConnectionStatus.Text = "Reconnect failed";
+            HomeStatusDetail.Text = ex.Message;
+        }
+    }
 
     private async Task<bool> ConfirmFit3UserAgreementAsync()
     {
+        // A completed setup record means the user already accepted the band agreement.
+        // Reconnects should repeat the protocol acknowledgement without prompting again.
+        if (_hasCompletedFit3Setup)
+            return true;
+
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!_dispatcherQueue.TryEnqueue(async () =>
         {
@@ -700,6 +863,9 @@ public sealed partial class MainWindow : Window
             if (protocolReport.Contains("Fit3 first-run OOBE sequence completed successfully", StringComparison.OrdinalIgnoreCase))
             {
                 setupCompleted = true;
+                _hasCompletedFit3Setup = true;
+                _savedWearableConnection = new SavedWearableConnection(
+                    _connectedDeviceId, deviceInfo.Id, selected.Name, SetupCompleted: true);
                 if (!SaveWearableConnection(_connectedDeviceId, deviceInfo.Id, selected.Name))
                 {
                     DiscoveryHint.Text = $"Fit3 setup completed successfully, but the app could not save its connection record. The Windows Bluetooth pairing was kept. {protocolReport}";
@@ -708,6 +874,14 @@ public sealed partial class MainWindow : Window
                 {
                     DiscoveryHint.Text = $"Fit3 setup completed successfully. The device is now saved for reconnect. {protocolReport}";
                 }
+
+                ShowHomePage(selected.Name);
+                HomeConnectionStatus.Text = _connection.IsConnected ? "Connected" : "Setup complete";
+                HomeConnectionIndicator.Fill = (Brush)Application.Current.Resources[
+                    _connection.IsConnected ? "SystemFillColorSuccessBrush" : "SystemFillColorCautionBrush"];
+                HomeStatusDetail.Text = _connection.IsConnected
+                    ? "The Fit3 has completed first-run setup and is connected to this PC."
+                    : "The Fit3 completed first-run setup. Select Reconnect to open a new session.";
             }
             else
             {
@@ -855,6 +1029,12 @@ public sealed partial class MainWindow : Window
 
                 _connectedDeviceId = null;
                 _connectionLostDeviceId = address;
+                if (HomePage.Visibility == Visibility.Visible)
+                {
+                    HomeConnectionStatus.Text = "Paired · Disconnected";
+                    HomeConnectionIndicator.Fill = (Brush)Application.Current.Resources["SystemFillColorCautionBrush"];
+                    HomeStatusDetail.Text = "The Fit3 Bluetooth connection was lost. The saved pairing is still available; select Reconnect to try again.";
+                }
                 _isRefreshingDevices = true;
                 try { DevicesList.SelectedItem = null; }
                 finally { _isRefreshingDevices = false; }

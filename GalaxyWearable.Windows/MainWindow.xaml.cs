@@ -658,9 +658,11 @@ public sealed partial class MainWindow : Window
             var pairedFit3 = pairedFit3Devices
                 .Where(info => IsGalaxyFit3Name(info.Name))
                 .ToArray();
+            var isFit3Setup = IsGalaxyFit3Name(selected.Name)
+                || IsGalaxyFit3Name(previousSavedInfo?.Name);
 
-            var hasWindowsFit3Bond = IsGalaxyFit3Name(selected.Name) && deviceInfo.Pairing.IsPaired
-                || pairedFit3.Length > 0;
+            var hasWindowsFit3Bond = isFit3Setup
+                && (deviceInfo.Pairing.IsPaired || pairedFit3.Length > 0);
             var hasSavedInfo = savedFileExists || agreementMarkerExists || hasWindowsFit3Bond;
 
             if (hasSavedInfo)
@@ -674,8 +676,11 @@ public sealed partial class MainWindow : Window
                     staleDeviceIds.Add(previousSavedInfo.DeviceInformationId);
                 if (!string.IsNullOrWhiteSpace(deviceInfo.Id) && deviceInfo.Pairing.IsPaired)
                     staleDeviceIds.Add(deviceInfo.Id);
-                foreach (var paired in pairedFit3)
-                    staleDeviceIds.Add(paired.Id);
+                if (isFit3Setup)
+                {
+                    foreach (var paired in pairedFit3)
+                        staleDeviceIds.Add(paired.Id);
+                }
 
                 foreach (var staleId in staleDeviceIds)
                     await RemoveWindowsPairingAsync(staleId);
@@ -707,11 +712,15 @@ public sealed partial class MainWindow : Window
 
             if (protocolReport.Contains("Fit3 first-run OOBE sequence completed successfully", StringComparison.OrdinalIgnoreCase))
             {
-                if (!SaveWearableConnection(_connectedDeviceId, deviceInfo.Id, selected.Name))
-                    throw new IOException("Fit3 setup completed, but the app could not save its completed connection record.");
-
                 setupCompleted = true;
-                DiscoveryHint.Text = $"Fit3 setup completed successfully. The device is now saved for reconnect. {protocolReport}";
+                if (!SaveWearableConnection(_connectedDeviceId, deviceInfo.Id, selected.Name))
+                {
+                    DiscoveryHint.Text = $"Fit3 setup completed successfully, but the app could not save its connection record. The Windows Bluetooth pairing was kept. {protocolReport}";
+                }
+                else
+                {
+                    DiscoveryHint.Text = $"Fit3 setup completed successfully. The device is now saved for reconnect. {protocolReport}";
+                }
             }
             else
             {

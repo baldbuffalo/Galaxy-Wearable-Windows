@@ -19,6 +19,7 @@ public sealed partial class MainWindow : Window
 {
     private readonly BluetoothDiscoveryService _discovery = new();
     private readonly BluetoothConnectionService _connection = new();
+    private readonly WslSamsungHealthService _wslSamsungHealth = new();
     private readonly DispatcherQueue _dispatcherQueue;
     private readonly SystemTrayService _systemTray;
     private readonly Dictionary<string, WearableDevice> _devices = new();
@@ -47,6 +48,7 @@ public sealed partial class MainWindow : Window
         _systemTray = new SystemTrayService(WindowNative.GetWindowHandle(this), ShowFromSystemTray, ExitFromSystemTray);
         _connection.ConfirmOobeUserAgreementAsync = ConfirmFit3UserAgreementAsync;
         _connection.HealthSyncStatusChanged += Connection_HealthSyncStatusChanged;
+        _dispatcherQueue.TryEnqueue(async () => await InspectSamsungHealthInWslAsync(userInitiated: false));
         // Start every registered app image loading in the background.
         WearableImageCatalog.PreloadAll();
         _discovery.DevicesChanged += Discovery_DevicesChanged;
@@ -241,6 +243,46 @@ public sealed partial class MainWindow : Window
         {
             HomeConnectionStatus.Text = "Reconnect failed";
             HomeStatusDetail.Text = ex.Message;
+        }
+    }
+
+    private async void InspectSamsungHealthInWsl_Click(object sender, RoutedEventArgs e)
+    {
+        await InspectSamsungHealthInWslAsync(userInitiated: true);
+    }
+
+    private async Task InspectSamsungHealthInWslAsync(bool userInitiated)
+    {
+        if (_isClosed || InspectSamsungHealthButton is null)
+            return;
+
+        InspectSamsungHealthButton.IsEnabled = false;
+        if (userInitiated)
+        {
+            HealthSyncStatusText.Text = "Checking Samsung Health in Ubuntu WSL…";
+            HealthSyncDetailText.Text = "Looking for the Android runtime and the installed Samsung Health package.";
+        }
+
+        try
+        {
+            var report = await _wslSamsungHealth.InspectAsync();
+            HealthSyncStatusText.Text = report.SamsungHealthInstalled
+                ? "Samsung Health detected in Ubuntu WSL"
+                : report.AndroidRuntimeDetected
+                    ? "Android runtime found — Samsung Health not detected"
+                    : "Ubuntu WSL Android runtime not detected";
+            HealthSyncDetailText.Text = report.Details;
+        }
+        catch (Exception ex)
+        {
+            HealthSyncStatusText.Text = "Could not inspect Samsung Health in WSL";
+            HealthSyncDetailText.Text = ex.Message;
+            System.Diagnostics.Debug.WriteLine($"WSL Samsung Health inspection failed: {ex}");
+        }
+        finally
+        {
+            if (!_isClosed)
+                InspectSamsungHealthButton.IsEnabled = true;
         }
     }
 

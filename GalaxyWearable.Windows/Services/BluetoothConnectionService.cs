@@ -475,7 +475,9 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
     {
         // Agent 7's capability response is message ID 13. Receiving it confirms
         // that the notification provider has initialized for this SAP session.
-        if (message.Length < 2 || (message[0] & 0x3f) != 13)
+        if (message.Length < 2
+            || (message[0] & 0x40) == 0
+            || (message[0] & 0x3f) != 13)
             return;
 
         _sapNotificationCapabilityReceived = true;
@@ -500,10 +502,8 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
                     ? $"• Sent Fit3 notification-agent capability request (attempt {attempt}/3)."
                     : $"• Fit3 notification-agent capability request {attempt}/3 failed: {status}.");
 
-                if (status != GattCommunicationStatus.Success || attempt == 3)
-                    continue;
-
-                await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+                if (attempt < 3 && !_sapNotificationCapabilityReceived)
+                    await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
             }
 
             if (!_sapNotificationCapabilityReceived)

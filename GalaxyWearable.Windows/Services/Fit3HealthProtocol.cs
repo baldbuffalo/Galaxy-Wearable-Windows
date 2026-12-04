@@ -45,8 +45,8 @@ public static class Fit3HealthProtocol
 
         if (id == GeneralCapabilityCommand)
         {
-            if (!TryReadParameter(message, 0xE0, 2, 2, out var sequence)
-                || !TryReadParameter(message, ProtocolParameter, 5, 2, out var protocolVersion))
+            if (!TryReadParameter(message, 0xE0, 3, 2, out var sequence)
+                || !TryReadParameter(message, ProtocolParameter, 6, 2, out var protocolVersion))
             {
                 diagnostic = "Fit3 Health GM capability request had an invalid sequence or protocol field.";
                 return true;

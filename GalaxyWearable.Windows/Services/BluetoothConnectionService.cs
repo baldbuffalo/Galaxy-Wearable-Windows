@@ -745,6 +745,10 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
                     out var intervals, out var parseDiagnostic))
             {
                 AddSapDiagnostic("• " + parseDiagnostic);
+                return;
+            }
+
+            AddSapDiagnostic("• " + parseDiagnostic);
             if (intervals.Count > 0)
             {
                 var receivedCount = intervals.Sum(item => item.Count);

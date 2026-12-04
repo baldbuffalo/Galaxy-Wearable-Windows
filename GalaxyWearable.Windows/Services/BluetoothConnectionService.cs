@@ -42,6 +42,12 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
     private CancellationTokenSource? _sapSessionCancellation;
     private bool _sapWatchInfoRequestSent;
     private OobeStage _sapOobeStage = OobeStage.Idle;
+    private readonly SemaphoreSlim _healthMessageLock = new(1, 1);
+    private readonly MemoryStream _healthChunkBuffer = new();
+    private int _healthNextChunk;
+    private int _healthSequence = 10000;
+    public Func<IReadOnlyList<Fit3HealthProtocol.StepInterval>, Task<bool>>? ImportHealthStepsAsync { get; set; }
+    public event Action<string>? HealthSyncStatusChanged;
     private volatile bool _sapWatchInfoResponseReceived;
     private volatile bool _sapDeviceStatusRequestSent;
     private int _disposed;
@@ -357,6 +363,8 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
                     await HandleSapOobeResponseAsync(message);
                 else if (serviceId == 7)
                     HandleSapNotificationResponse(message);
+                else if (serviceId == Fit3HealthProtocol.HealthServiceId)
+                    await HandleSapHealthMessageAsync(message);
             }
             else
                 AddSapDiagnostic($"• SAP notification received ({bytes.Length} bytes); it was not a recognized capability request or valid single-frame message.");
@@ -464,6 +472,13 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
             AddSapDiagnostic(batteryStatus == GattCommunicationStatus.Success
                 ? "• Requested the initial Fit3 battery status."
                 : $"• Initial Fit3 battery request failed: {batteryStatus}.");
+
+            await Task.Delay(TimeSpan.FromMilliseconds(450));
+            var healthStatus = await SendSapHealthMessageAsync(Fit3HealthProtocol.MobileCapabilityRequest);
+            AddSapDiagnostic(healthStatus == GattCommunicationStatus.Success
+                ? "• Started the Fit3 Health capability exchange."
+                : $"• Fit3 Health capability request failed: {healthStatus}.");
+            HealthSyncStatusChanged?.Invoke("Waiting for Fit3 health records…");
         }
         catch (Exception ex)
         {
@@ -623,6 +638,229 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
         }
 
         _sapHandshakeCompleted?.TrySetResult(true);
+    }
+
+    public async Task RequestHealthSyncAsync()
+    {
+        if (!IsConnected || _sapTransportMtu < 17 || _sapOobeStage != OobeStage.Complete)
+        {
+            HealthSyncStatusChanged?.Invoke("Connect and finish Fit3 setup before syncing health data.");
+            return;
+        }
+
+        HealthSyncStatusChanged?.Invoke("Requesting health records from Galaxy Fit3…");
+        var result = await SendSapHealthMessageAsync(Fit3HealthProtocol.MobileCapabilityRequest);
+        if (result != GattCommunicationStatus.Success)
+            HealthSyncStatusChanged?.Invoke($"Could not start Fit3 Health sync: {result}.");
+    }
+
+    private async Task HandleSapHealthMessageAsync(byte[] incomingMessage)
+    {
+        await _healthMessageLock.WaitAsync();
+        try
+        {
+            var message = incomingMessage;
+            if (message.Length >= 6 && (message[0] & 0x3F) == 63)
+            {
+                if (!TryAcceptHealthChunk(message, out var completePayload, out var chunkCount, out var accepted))
+                {
+                    var reject = Fit3HealthProtocol.BuildLargeDataAcknowledgement(chunkCount, accepted: false);
+                    await SendSapHealthMessageAsync(reject);
+                    HealthSyncStatusChanged?.Invoke("Fit3 sent an incomplete health-data chunk. Waiting for a retry.");
+                    return;
+                }
+
+                if (completePayload is null)
+                    return;
+
+                // This transport-level receipt only confirms that the chunk payload was
+                // reconstructed. The inner SYNC_DATA acknowledgement still waits until
+                // Health Connect confirms that the records were written.
+                var chunkAck = Fit3HealthProtocol.BuildLargeDataAcknowledgement(chunkCount, accepted: true);
+                var chunkAckStatus = await SendSapHealthMessageAsync(chunkAck);
+                if (chunkAckStatus != GattCommunicationStatus.Success)
+                {
+                    HealthSyncStatusChanged?.Invoke($"Fit3 health-data chunk receipt failed: {chunkAckStatus}.");
+                    return;
+                }
+                message = completePayload;
+            }
+
+            if (Fit3HealthProtocol.TryCreateCapabilityResponse(message, out var capabilityResponse,
+                    out var requestData, out var capabilityDiagnostic))
+            {
+                AddSapDiagnostic("• " + capabilityDiagnostic);
+                if (capabilityResponse.Length == 0)
+                    return;
+
+                var capabilityWrite = await SendSapHealthMessageAsync(capabilityResponse);
+                if (capabilityWrite != GattCommunicationStatus.Success)
+                {
+                    AddSapDiagnostic($"• Fit3 Health capability response write failed: {capabilityWrite}.");
+                    HealthSyncStatusChanged?.Invoke("Fit3 Health capability negotiation failed.");
+                    return;
+                }
+
+                if (requestData)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(250));
+                    var sequence = NextHealthSequence();
+                    var request = Fit3HealthProtocol.BuildRequestData(sequence, DateTimeOffset.UtcNow);
+                    var requestStatus = await SendSapHealthMessageAsync(request);
+                    AddSapDiagnostic(requestStatus == GattCommunicationStatus.Success
+                        ? $"• Requested Fit3 step-history records (sequence {sequence})."
+                        : $"• Fit3 step-history request failed: {requestStatus}.");
+                    HealthSyncStatusChanged?.Invoke(requestStatus == GattCommunicationStatus.Success
+                        ? "Waiting for step records from Fit3…"
+                        : "Could not request Fit3 step records.");
+                }
+                else if (message[0] == 0xA2)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(650));
+                    var probeStatus = await SendSapHealthMessageAsync(Fit3HealthProtocol.MobileCapabilityRequest);
+                    AddSapDiagnostic(probeStatus == GattCommunicationStatus.Success
+                        ? "• Sent the Health host-capability probe after GM negotiation."
+                        : $"• Health host-capability probe failed: {probeStatus}.");
+                }
+                return;
+            }
+
+            if (!Fit3HealthProtocol.IsSyncDataRequest(message))
+            {
+                AddSapDiagnostic($"• Fit3 Health message received but not handled by the initial Steps sync: {Convert.ToHexString(message)}");
+                return;
+            }
+
+            if (!Fit3HealthProtocol.TryParseStepIntervals(message, out var syncSequence,
+                    out var intervals, out var parseDiagnostic))
+            {
+                AddSapDiagnostic("• " + parseDiagnostic);
+                HealthSyncStatusChanged?.Invoke("Fit3 sent health data in a format that is not supported yet.");
+                return;
+            }
+
+            AddSapDiagnostic("• " + parseDiagnostic);
+            if (intervals.Count > 0)
+            {
+                var importer = ImportHealthStepsAsync;
+                if (importer is null)
+                {
+                    HealthSyncStatusChanged?.Invoke("The Android Health Connect bridge is not connected.");
+                    return;
+                }
+
+                bool imported;
+                try
+                {
+                    imported = await importer(intervals);
+                }
+                catch (Exception ex)
+                {
+                    AddSapDiagnostic($"• Health Connect import failed: {DescribeException(ex)}");
+                    HealthSyncStatusChanged?.Invoke("Could not save Fit3 steps to Samsung Health. The watch batch was not acknowledged.");
+                    return;
+                }
+
+                if (!imported)
+                {
+                    HealthSyncStatusChanged?.Invoke("Samsung Health did not confirm the step import. The watch batch was not acknowledged.");
+                    return;
+                }
+            }
+
+            // Only acknowledge the inner data batch after the Android bridge reports
+            // a successful Health Connect insert. No local Windows health database is used.
+            var acknowledgement = Fit3HealthProtocol.BuildSyncDataSuccessResponse(syncSequence);
+            var ackStatus = await SendSapHealthMessageAsync(acknowledgement);
+            if (ackStatus == GattCommunicationStatus.Success)
+            {
+                var savedCount = intervals.Sum(item => item.Count);
+                HealthSyncStatusChanged?.Invoke(intervals.Count == 0
+                    ? "Fit3 reported no new step intervals."
+                    : $"Saved {savedCount:N0} steps across {intervals.Count} intervals to Health Connect. Samsung Health can now import them.");
+                AddSapDiagnostic($"• Acknowledged Health SYNC_DATA sequence {syncSequence} after the Health Connect import.");
+            }
+            else
+            {
+                HealthSyncStatusChanged?.Invoke($"Steps were imported, but Fit3 did not receive the batch acknowledgement: {ackStatus}.");
+            }
+        }
+        catch (Exception ex)
+        {
+            AddSapDiagnostic($"• Fit3 Health message processing failed: {DescribeException(ex)}");
+            HealthSyncStatusChanged?.Invoke("Fit3 Health sync encountered an error.");
+        }
+        finally
+        {
+            _healthMessageLock.Release();
+        }
+    }
+
+    private bool TryAcceptHealthChunk(
+        byte[] message,
+        out byte[]? completePayload,
+        out int chunkCount,
+        out bool accepted)
+    {
+        completePayload = null;
+        chunkCount = 0;
+        accepted = false;
+
+        var flag = message[1] & 0x03;
+        var number = BinaryPrimitives.ReadUInt32LittleEndian(message.AsSpan(2, 4));
+        if (flag == 0 && number == 0)
+        {
+            _healthChunkBuffer.SetLength(0);
+            _healthNextChunk = 0;
+        }
+
+        if (flag is < 0 or > 2 || number != (uint)_healthNextChunk
+            || _healthNextChunk >= 256
+            || _healthChunkBuffer.Length + message.Length - 6 > 1_048_576)
+        {
+            _healthChunkBuffer.SetLength(0);
+            _healthNextChunk = 0;
+            chunkCount = checked((int)Math.Min(number, 256));
+            return false;
+        }
+
+        _healthChunkBuffer.Write(message, 6, message.Length - 6);
+        _healthNextChunk++;
+        chunkCount = _healthNextChunk;
+        if (flag != 2)
+        {
+            accepted = true;
+            return true;
+        }
+
+        completePayload = _healthChunkBuffer.ToArray();
+        _healthChunkBuffer.SetLength(0);
+        _healthNextChunk = 0;
+        accepted = completePayload.Length > 0;
+        return accepted;
+    }
+
+    private int NextHealthSequence()
+    {
+        _healthSequence = _healthSequence >= 0xFFFF ? 1 : _healthSequence + 1;
+        return _healthSequence;
+    }
+
+    private async Task<GattCommunicationStatus> SendSapHealthMessageAsync(byte[] message)
+    {
+        if (_sapTransportMtu < 17)
+            return GattCommunicationStatus.Unreachable;
+
+        try
+        {
+            return await WriteSapBytesAsync(EncodeSapSingleFrame(
+                (byte)Fit3HealthProtocol.HealthServiceId, message, _sapTransportMtu));
+        }
+        catch (Exception ex)
+        {
+            AddSapDiagnostic($"• Fit3 Health SAP frame could not be encoded: {DescribeException(ex)}");
+            return GattCommunicationStatus.ProtocolError;
+        }
     }
 
     private async Task SendSapDeviceStatusRequestAsync()
@@ -898,6 +1136,8 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
         _sapSessionCancellation = null;
         _sapOobeStage = OobeStage.Idle;
         _sapTransportMtu = 0;
+        _healthChunkBuffer.SetLength(0);
+        _healthNextChunk = 0;
         lock (_sapDiagnostics)
             _sapDiagnostics.Clear();
 

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using global::Windows.Devices.Bluetooth;
 using global::Windows.Devices.Bluetooth.GenericAttributeProfile;

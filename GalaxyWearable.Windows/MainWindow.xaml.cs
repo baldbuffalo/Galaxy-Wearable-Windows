@@ -590,19 +590,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private static async Task RemoveWindowsPairingAsync(string deviceInformationId)
-    {
-        var current = await DeviceInformation.CreateFromIdAsync(deviceInformationId);
-        if (current is null || !current.Pairing.IsPaired)
-            return;
-
-        var result = await current.Pairing.UnpairAsync();
-        if (result.Status is not DeviceUnpairingResultStatus.Unpaired
-            and not DeviceUnpairingResultStatus.AlreadyUnpaired)
-        {
-            throw new InvalidOperationException($"Windows could not remove the incomplete Bluetooth bond ({result.Status}).");
-        }
-    }
 
 
 

@@ -221,6 +221,119 @@
             </Grid>
         </Grid>
 
+        <Grid x:Name="HomePage" Grid.Column="1" Padding="32,28,32,24"
+              Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" ColumnSpacing="16" Margin="0,0,0,24">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="5">
+                    <TextBlock Text="My Galaxy Fit3" FontSize="30" FontWeight="SemiBold" />
+                    <TextBlock Text="Your wearable is set up with this PC."
+                               FontSize="14"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+                <Button Grid.Column="1" Content="Manage devices"
+                        Click="BackToDevices_Click" VerticalAlignment="Center"
+                        MinHeight="38" />
+            </Grid>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Spacing="18">
+                    <Border Padding="22" CornerRadius="14"
+                            BorderThickness="1"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                        <Grid ColumnSpacing="24">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="190" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Border Width="176" Height="176" CornerRadius="12"
+                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                <Image x:Name="HomeDeviceImage" Stretch="Uniform" Margin="8"
+                                       AutomationProperties.Name="Connected Galaxy Fit3" />
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="9">
+                                <TextBlock x:Name="HomeDeviceName" Text="Galaxy Fit3"
+                                           FontSize="23" FontWeight="SemiBold" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Ellipse x:Name="HomeConnectionIndicator"
+                                             Width="9" Height="9" Fill="{ThemeResource SystemFillColorCautionBrush}"
+                                             VerticalAlignment="Center" />
+                                    <TextBlock x:Name="HomeConnectionStatus"
+                                               Text="Checking connection…"
+                                               FontSize="14" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                                <TextBlock x:Name="HomeStatusDetail"
+                                           Text="Checking the saved Windows Bluetooth pairing."
+                                           FontSize="13"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="10">
+                                <Button x:Name="ReconnectButton" Content="Reconnect"
+                                        Click="ReconnectSavedDevice_Click"
+                                        MinWidth="112" MinHeight="38" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <TextBlock Text="Health and activity" FontSize="20"
+                               FontWeight="SemiBold" Margin="2,6,0,0" />
+
+                    <Border Padding="22" CornerRadius="14"
+                            BorderThickness="1"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="42" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Border Width="42" Height="42" CornerRadius="21"
+                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                <FontIcon Glyph="&#xE95E;" FontSize="19"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <StackPanel Grid.Column="1" Spacing="6">
+                                <TextBlock Text="Samsung Health" FontSize="17"
+                                           FontWeight="SemiBold" />
+                                <TextBlock x:Name="HealthSyncStatusText"
+                                           Text="Android companion required"
+                                           FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock x:Name="HealthSyncDetailText"
+                                           Text="Samsung's official Health Data SDK runs on Android, not Windows. A companion app on your phone is needed to transfer Fit3 records into Samsung Health."
+                                           FontSize="12"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
+                            <TextBlock Grid.Column="2" Text="Not connected"
+                                       FontSize="12"
+                                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
+
+                    <TextBlock Text="Health readings will appear here when a supported sync path is connected."
+                               FontSize="12"
+                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                               TextWrapping="Wrap" Margin="2,0,0,0" />
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
         <Grid x:Name="UpdatesPage" Grid.Column="1" Padding="32,28,32,24"
               Visibility="Collapsed">
             <Grid.RowDefinitions>

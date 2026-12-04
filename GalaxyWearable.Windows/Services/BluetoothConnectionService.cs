@@ -687,6 +687,16 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
                 message = completePayload;
             }
 
+            var emptyPhoneDataResponse = Fit3HealthProtocol.TryCreateEmptyRequestDataResponse(message);
+            if (emptyPhoneDataResponse is not null)
+            {
+                var emptyResponseStatus = await SendSapHealthMessageAsync(emptyPhoneDataResponse);
+                AddSapDiagnostic(emptyResponseStatus == GattCommunicationStatus.Success
+                    ? "• Replied to Fit3's phone-data request with an empty data set; this Windows companion currently imports Fit3 data rather than sending phone health history back to the band."
+                    : $"• Empty phone-data response failed: {emptyResponseStatus}.");
+                return;
+            }
+
             if (Fit3HealthProtocol.TryCreateCapabilityResponse(message, out var capabilityResponse,
                     out var requestData, out var capabilityDiagnostic))
             {
@@ -764,7 +774,7 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
 
                 if (!imported)
                 {
-                    HealthSyncStatusChanged?.Invoke("Samsung Health did not confirm the step import. The watch batch was not acknowledged.");
+                    HealthSyncStatusChanged?.Invoke("Health Connect did not confirm the step import. The watch batch was not acknowledged.");
                     return;
                 }
             }

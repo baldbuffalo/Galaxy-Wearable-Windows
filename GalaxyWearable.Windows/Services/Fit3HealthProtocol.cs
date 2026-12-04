@@ -5,8 +5,8 @@ namespace GalaxyWearable.Windows.Services;
 
 /// <summary>
 /// Narrow Fit3 Health transport implementation for genuine pedometer intervals.
-/// Incoming records are committed to Samsung Health through the Android Health Connect
-/// bridge before the Fit3 SYNC_DATA response is acknowledged.
+/// Non-empty step batches remain unacknowledged until a real destination confirms
+/// persistence; receiving a BLE packet alone does not mean that records were saved.
 /// </summary>
 public static class Fit3HealthProtocol
 {
@@ -76,8 +76,8 @@ public static class Fit3HealthProtocol
 
     public static byte[]? TryCreateEmptyRequestDataResponse(byte[] message)
     {
-        // Samsung's companion returns a sequence-numbered empty response when the
-        // band requests phone-originated records. Our initial bridge is band -> Health Connect.
+        // The Fit3 peer requests phone-originated records. This Windows companion
+        // currently has no phone-health history to return.
         if (message.Length < 4 || message[0] != RequestDataCommand || message[1] != SequenceParameter)
             return null;
 
@@ -214,8 +214,8 @@ public static class Fit3HealthProtocol
 
             if (count.Value > 0)
             {
-                // Fit3 pedometer records are minute bins. Canonicalise their timestamps so
-                // replayed/corrected packets for the same minute upsert one Health Connect row.
+                // Fit3 pedometer records are minute bins. Canonicalise timestamps so
+                // replayed/corrected packets for the same minute can be deduplicated.
                 var minuteStart = startMilliseconds / 60_000L * 60_000L;
                 var duration = durationMilliseconds is > 0 and <= 60_000
                     ? durationMilliseconds

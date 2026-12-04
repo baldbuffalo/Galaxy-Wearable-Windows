@@ -47,7 +47,6 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
     private readonly MemoryStream _healthChunkBuffer = new();
     private int _healthNextChunk;
     private int _healthSequence = 10000;
-    public Func<IReadOnlyList<Fit3HealthProtocol.StepInterval>, Task<bool>>? ImportHealthStepsAsync { get; set; }
     public event Action<string>? HealthSyncStatusChanged;
     private volatile bool _sapWatchInfoResponseReceived;
     private volatile bool _sapDeviceStatusRequestSent;
@@ -674,9 +673,9 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
                 if (completePayload is null)
                     return;
 
-                // This transport-level receipt only confirms that the chunk payload was
-                // reconstructed. The inner SYNC_DATA acknowledgement still waits until
-                // Health Connect confirms that the records were written.
+                // This transport-level receipt confirms that the chunk payload was
+                // reconstructed. The inner SYNC_DATA batch is acknowledged only after a
+                // genuine destination confirms that its records were persisted.
                 var chunkAck = Fit3HealthProtocol.BuildLargeDataAcknowledgement(chunkCount, accepted: true);
                 var chunkAckStatus = await SendSapHealthMessageAsync(chunkAck);
                 if (chunkAckStatus != GattCommunicationStatus.Success)
@@ -692,7 +691,7 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
             {
                 var emptyResponseStatus = await SendSapHealthMessageAsync(emptyPhoneDataResponse);
                 AddSapDiagnostic(emptyResponseStatus == GattCommunicationStatus.Success
-                    ? "• Replied to Fit3's phone-data request with an empty data set; this Windows companion currently imports Fit3 data rather than sending phone health history back to the band."
+                    ? "• Replied to Fit3's phone-data request with an empty data set; phone-originated health history is not implemented."
                     : $"• Empty phone-data response failed: {emptyResponseStatus}.");
                 return;
             }
@@ -746,55 +745,21 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
                     out var intervals, out var parseDiagnostic))
             {
                 AddSapDiagnostic("• " + parseDiagnostic);
-                HealthSyncStatusChanged?.Invoke("Fit3 sent health data in a format that is not supported yet.");
+            if (intervals.Count > 0)
+            {
+                var receivedCount = intervals.Sum(item => item.Count);
+                HealthSyncStatusChanged?.Invoke(
+                    $"Received {receivedCount:N0} steps across {intervals.Count} intervals from Fit3. Not saved to Samsung Health: the direct writer is not implemented.");
+                AddSapDiagnostic($"• Kept Health SYNC_DATA sequence {syncSequence} unacknowledged because no direct Samsung Health writer confirmed persistence.");
                 return;
             }
 
-            AddSapDiagnostic("• " + parseDiagnostic);
-            if (intervals.Count > 0)
-            {
-                var importer = ImportHealthStepsAsync;
-                if (importer is null)
-                {
-                    HealthSyncStatusChanged?.Invoke("The Android Health Connect bridge is not connected.");
-                    return;
-                }
-
-                bool imported;
-                try
-                {
-                    imported = await importer(intervals);
-                }
-                catch (Exception ex)
-                {
-                    AddSapDiagnostic($"• Health Connect import failed: {DescribeException(ex)}");
-                    HealthSyncStatusChanged?.Invoke("Could not save Fit3 steps to Samsung Health. The watch batch was not acknowledged.");
-                    return;
-                }
-
-                if (!imported)
-                {
-                    HealthSyncStatusChanged?.Invoke("Health Connect did not confirm the step import. The watch batch was not acknowledged.");
-                    return;
-                }
-            }
-
-            // Only acknowledge the inner data batch after the Android bridge reports
-            // a successful Health Connect insert. No local Windows health database is used.
+            // An empty batch contains no health records to lose, so it can be closed.
             var acknowledgement = Fit3HealthProtocol.BuildSyncDataSuccessResponse(syncSequence);
             var ackStatus = await SendSapHealthMessageAsync(acknowledgement);
-            if (ackStatus == GattCommunicationStatus.Success)
-            {
-                var savedCount = intervals.Sum(item => item.Count);
-                HealthSyncStatusChanged?.Invoke(intervals.Count == 0
-                    ? "Fit3 reported no new step intervals."
-                    : $"Saved {savedCount:N0} steps across {intervals.Count} intervals to Health Connect. Samsung Health can now import them.");
-                AddSapDiagnostic($"• Acknowledged Health SYNC_DATA sequence {syncSequence} after the Health Connect import.");
-            }
-            else
-            {
-                HealthSyncStatusChanged?.Invoke($"Steps were imported, but Fit3 did not receive the batch acknowledgement: {ackStatus}.");
-            }
+            HealthSyncStatusChanged?.Invoke(ackStatus == GattCommunicationStatus.Success
+                ? "Fit3 reported no new step intervals."
+                : $"Empty Fit3 step batch acknowledgement failed: {ackStatus}.");
         }
         catch (Exception ex)
         {

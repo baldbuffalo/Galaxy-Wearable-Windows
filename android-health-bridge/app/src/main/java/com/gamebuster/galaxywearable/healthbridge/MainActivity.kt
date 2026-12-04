@@ -294,7 +294,7 @@ class MainActivity : ComponentActivity() {
                 endZoneOffset = offset,
                 metadata = androidx.health.connect.client.records.metadata.Metadata.autoRecorded(
                     clientRecordId = id,
-                    clientRecordVersion = 1,
+                    clientRecordVersion = System.currentTimeMillis(),
                     device = androidx.health.connect.client.records.metadata.Device(
                         type = androidx.health.connect.client.records.metadata.Device.TYPE_WATCH,
                         manufacturer = "Samsung",

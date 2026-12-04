@@ -274,7 +274,7 @@ class MainActivity : ComponentActivity() {
         for (index in 0 until array.length()) {
             val item = array.getJSONObject(index)
             val count = item.getLong("count")
-            require(count in 1..1_000_000) { "Invalid step count" }
+            require(count in 1L..1_000_000L) { "Invalid step count" }
             val start = Instant.parse(item.getString("startTime"))
             val end = Instant.parse(item.getString("endTime"))
             require(end.isAfter(start) && end.toEpochMilli() - start.toEpochMilli() <= 10 * 60_000L) {

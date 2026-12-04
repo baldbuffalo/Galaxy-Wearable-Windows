@@ -2,6 +2,7 @@ using GalaxyWearable.Windows.Models;
 using GalaxyWearable.Windows.Services;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -31,12 +32,17 @@ public sealed partial class MainWindow : Window
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "GalaxyWearable", "saved-wearable.json");
 
+    private static string OobeAgreementAcceptedPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "GalaxyWearable", "fit3-oobe-agreement-accepted.txt");
+
     public MainWindow()
     {
         InitializeComponent();
         EnsureDesktopShortcut();
         SystemBackdrop = new MicaBackdrop();
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
+        _connection.ConfirmOobeUserAgreementAsync = ConfirmFit3UserAgreementAsync;
         // Start every registered app image loading in the background.
         WearableImageCatalog.PreloadAll();
         _discovery.DevicesChanged += Discovery_DevicesChanged;
@@ -64,6 +70,59 @@ public sealed partial class MainWindow : Window
         _dispatcherQueue.TryEnqueue(() => _ = TryReconnectSavedWearableAsync());
     }
 
+
+
+    private async Task<bool> ConfirmFit3UserAgreementAsync()
+    {
+        try
+        {
+            if (File.Exists(OobeAgreementAcceptedPath)
+                && string.Equals(File.ReadAllText(OobeAgreementAcceptedPath).Trim(), "accepted", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Could not read Fit3 setup agreement state: {ex}");
+        }
+
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_dispatcherQueue.TryEnqueue(async () =>
+        {
+            try
+            {
+                var dialog = new ContentDialog
+                {
+                    Title = "Complete Galaxy Fit3 setup?",
+                    Content = "The final documented Fit3 setup step sends a user-agreement acknowledgement to the band. This app cannot display Samsung's original agreement text. Continue with this setup step?",
+                    PrimaryButtonText = "Continue",
+                    CloseButtonText = "Cancel",
+                    DefaultButton = ContentDialogButton.Primary,
+                    XamlRoot = MainPage.XamlRoot
+                };
+
+                var result = await dialog.ShowAsync();
+                var accepted = result == ContentDialogResult.Primary;
+                if (accepted)
+                {
+                    var directory = Path.GetDirectoryName(OobeAgreementAcceptedPath)!;
+                    Directory.CreateDirectory(directory);
+                    File.WriteAllText(OobeAgreementAcceptedPath, "accepted");
+                }
+
+                completion.TrySetResult(accepted);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Fit3 setup agreement prompt failed: {ex}");
+                completion.TrySetResult(false);
+            }
+        }))
+        {
+            completion.TrySetResult(false);
+        }
+
+        return await completion.Task;
+    }
 
     private static void EnsureDesktopShortcut()
     {

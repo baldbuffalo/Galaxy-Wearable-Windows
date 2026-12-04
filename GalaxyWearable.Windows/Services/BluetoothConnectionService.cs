@@ -825,7 +825,8 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
             _healthNextChunk = 0;
         }
 
-        if (flag is < 0 or > 2 || number != (uint)_healthNextChunk
+        if (flag is < 0 or > 2 || (flag == 0) != (number == 0)
+            || number != (uint)_healthNextChunk
             || _healthNextChunk >= 256
             || _healthChunkBuffer.Length + message.Length - 6 > 1_048_576)
         {

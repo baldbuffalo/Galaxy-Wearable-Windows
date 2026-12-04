@@ -23,6 +23,7 @@ import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZoneOffset
+import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
@@ -284,14 +285,14 @@ class MainActivity : ComponentActivity() {
             }
             val sourceKey = "${source}:${start.toEpochMilli()}"
             val id = UUID.nameUUIDFromBytes(sourceKey.toByteArray(StandardCharsets.UTF_8)).toString()
-            val offset = ZoneOffset.systemDefault().rules.getOffset(start)
+            val offset = ZoneId.systemDefault().rules.getOffset(start)
             records += StepsRecord(
                 count = count,
                 startTime = start,
                 endTime = end,
                 startZoneOffset = offset,
                 endZoneOffset = offset,
-                metadata = androidx.health.connect.client.records.metadata.Metadata.activelyRecorded(
+                metadata = androidx.health.connect.client.records.metadata.Metadata.autoRecorded(
                     clientRecordId = id,
                     clientRecordVersion = 1,
                     device = androidx.health.connect.client.records.metadata.Device(

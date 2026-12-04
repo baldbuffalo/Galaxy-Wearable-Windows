@@ -32,9 +32,6 @@ public sealed partial class MainWindow : Window
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "GalaxyWearable", "saved-wearable.json");
 
-    private static string OobeAgreementAcceptedPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "GalaxyWearable", "fit3-oobe-agreement-accepted.txt");
 
     public MainWindow()
     {
@@ -65,26 +62,14 @@ public sealed partial class MainWindow : Window
             }
         };
 
-        // Windows retains the actual Bluetooth bond. The app stores only the
-        // selected Windows device identity/address so it can reopen that bond.
-        _dispatcherQueue.TryEnqueue(() => _ = TryReconnectSavedWearableAsync());
+        // Never restore an incomplete setup. Remove stale app-side state from older builds.
+        ClearPendingWearableState();
     }
 
 
 
     private async Task<bool> ConfirmFit3UserAgreementAsync()
     {
-        try
-        {
-            if (File.Exists(OobeAgreementAcceptedPath)
-                && string.Equals(File.ReadAllText(OobeAgreementAcceptedPath).Trim(), "accepted", StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Could not read Fit3 setup agreement state: {ex}");
-        }
-
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!_dispatcherQueue.TryEnqueue(async () =>
         {
@@ -102,13 +87,7 @@ public sealed partial class MainWindow : Window
 
                 var result = await dialog.ShowAsync();
                 var accepted = result == ContentDialogResult.Primary;
-                if (accepted)
-                {
-                    var directory = Path.GetDirectoryName(OobeAgreementAcceptedPath)!;
-                    Directory.CreateDirectory(directory);
-                    File.WriteAllText(OobeAgreementAcceptedPath, "accepted");
-                }
-
+                // Keep agreement acceptance in memory only until the band confirms all setup stages.
                 completion.TrySetResult(accepted);
             }
             catch (Exception ex)
@@ -542,20 +521,33 @@ public sealed partial class MainWindow : Window
     }
 
 
-    private static SavedWearableConnection? LoadSavedWearableConnection()
+    private static void ClearPendingWearableState()
     {
         try
         {
-            if (!File.Exists(SavedConnectionPath))
-                return null;
-            return JsonSerializer.Deserialize<SavedWearableConnection>(File.ReadAllText(SavedConnectionPath));
+            if (File.Exists(SavedConnectionPath))
+                File.Delete(SavedConnectionPath);
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Could not read saved wearable connection: {ex}");
-            return null;
+            System.Diagnostics.Debug.WriteLine($"Could not clear legacy saved wearable connection: {ex}");
+        }
+
+        try
+        {
+            var agreementPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "GalaxyWearable", "fit3-oobe-agreement-accepted.txt");
+            if (File.Exists(agreementPath))
+                File.Delete(agreementPath);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Could not clear legacy Fit3 agreement marker: {ex}");
         }
     }
+
+
 
     private static void SaveWearableConnection(string address, string? deviceInformationId, string name)
     {
@@ -572,33 +564,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task TryReconnectSavedWearableAsync()
-    {
-        var saved = LoadSavedWearableConnection();
-        if (saved is null || _isClosed || _connectingDeviceId is not null)
-            return;
 
-        _connectingDeviceId = saved.Address;
-        DiscoveryHint.Text = $"Reconnecting to your saved {saved.Name} using its existing Windows Bluetooth bond…";
-        try
-        {
-            var report = await _connection.ConnectAndInspectAsync(saved.Address, saved.DeviceInformationId);
-            _connectedDeviceId = _connection.ConnectedBluetoothAddress ?? saved.Address;
-            _connectionLostDeviceId = null;
-            DiscoveryHint.Text = $"Reconnected to {saved.Name}. Windows reused the PC's saved Bluetooth bond. {report}";
-        }
-        catch (Exception ex)
-        {
-            _connectedDeviceId = null;
-            _connectionLostDeviceId = saved.Address;
-            DiscoveryHint.Text = $"Your saved {saved.Name} is not currently reachable. Turn on Bluetooth, bring it nearby, and choose Find devices to retry. No new pairing or reset was attempted. Details: {ex.Message}";
-            System.Diagnostics.Debug.WriteLine($"Saved wearable reconnect failed: {ex}");
-        }
-        finally
-        {
-            _connectingDeviceId = null;
-        }
-    }
 
     private async void PairThisPc_Click(object sender, RoutedEventArgs e)
     {
@@ -664,8 +630,15 @@ public sealed partial class MainWindow : Window
             var protocolReport = await _connection.ConnectAndInspectAsync(selected.Id, deviceInfo.Id);
             _connectedDeviceId = _connection.ConnectedBluetoothAddress ?? selected.Id;
             _connectionLostDeviceId = null;
-            SaveWearableConnection(_connectedDeviceId, deviceInfo.Id, selected.Name);
-            DiscoveryHint.Text = $"Windows Bluetooth pairing completed and the Fit3 SAP session was attempted for {selected.Name}. The PC's bond is saved for automatic reconnect when this app next opens. {protocolReport}";
+            if (protocolReport.Contains("Fit3 first-run OOBE sequence completed successfully", StringComparison.OrdinalIgnoreCase))
+            {
+                SaveWearableConnection(_connectedDeviceId, deviceInfo.Id, selected.Name);
+                DiscoveryHint.Text = $"Fit3 first-run setup was acknowledged by the band. The device is now saved for reconnect. {protocolReport}";
+            }
+            else
+            {
+                DiscoveryHint.Text = $"Windows pairing completed, but Fit3 setup is NOT complete. The device has not been saved by this app. Automatic reconnect is disabled. {protocolReport}";
+            }
         }
         catch (Exception ex)
         {
@@ -723,9 +696,7 @@ public sealed partial class MainWindow : Window
             var protocolReport = await _connection.ConnectAndInspectAsync(selected.Id, selected.DeviceInformationId);
             _connectedDeviceId = _connection.ConnectedBluetoothAddress ?? selected.Id;
             _connectionLostDeviceId = null;
-            SaveWearableConnection(_connectedDeviceId, selected.DeviceInformationId, selected.Name);
-
-            DiscoveryHint.Text = $"Connected to {selected.Name} over BLE. This Windows device identity is saved for reconnect on the next app launch. {protocolReport}";
+            DiscoveryHint.Text = $"Connected to {selected.Name} over BLE as a temporary session. It will only be saved after full Fit3 setup is acknowledged. {protocolReport}";
         }
         catch (Exception ex)
         {

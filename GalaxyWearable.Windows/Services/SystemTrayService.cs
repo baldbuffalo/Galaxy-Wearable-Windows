@@ -38,7 +38,7 @@ internal sealed class SystemTrayService : IDisposable
     private readonly Action _exit;
     private readonly WindowProcedure _windowProcedure;
     private readonly IntPtr _previousWindowProcedure;
-    private readonly NotifyIconData _iconData;
+    private NotifyIconData _iconData;
     private bool _iconAdded;
     private bool _allowExit;
     private bool _disposed;
@@ -160,15 +160,13 @@ internal sealed class SystemTrayService : IDisposable
 
         _disposed = true;
         if (_iconAdded)
-            Shell_NotifyIcon(NimDelete, ref UnsafeIconData());
+            Shell_NotifyIcon(NimDelete, ref _iconData);
         SetWindowLongPtr(
             _windowHandle,
             GwlpWndProc,
             _previousWindowProcedure);
         GC.KeepAlive(_windowProcedure);
     }
-
-    private ref NotifyIconData UnsafeIconData() => ref _iconData;
 
     private delegate IntPtr WindowProcedure(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
 

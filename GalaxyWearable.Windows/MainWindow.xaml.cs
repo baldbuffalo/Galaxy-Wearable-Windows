@@ -19,8 +19,6 @@ public sealed partial class MainWindow : Window
     private readonly BluetoothDiscoveryService _discovery = new();
     private readonly BluetoothConnectionService _connection = new();
     private readonly DispatcherQueue _dispatcherQueue;
-    private readonly Task _startupDeviceCleanupTask;
-    private SavedWearableConnection? _completedSavedConnection;
     private readonly Dictionary<string, WearableDevice> _devices = new();
     private readonly HashSet<string> _pairingDeviceIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _isRefreshingDevices;
@@ -65,8 +63,7 @@ public sealed partial class MainWindow : Window
             }
         };
 
-        // Remove legacy/incomplete app state and stale Windows BLE bonds before setup can reuse them.
-        _startupDeviceCleanupTask = ClearPendingWearableStateAsync();
+        // Saved wearable state is deliberately untouched at startup. It is checked only when setup is requested.
     }
 
 
@@ -524,106 +521,57 @@ public sealed partial class MainWindow : Window
     }
 
 
-    private async Task ClearPendingWearableStateAsync()
-    {
-        try
-        {
-            var agreementPath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "GalaxyWearable", "fit3-oobe-agreement-accepted.txt");
-            if (File.Exists(agreementPath))
-                File.Delete(agreementPath);
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"Could not clear legacy Fit3 agreement marker: {ex}");
-        }
-
-        // Only retain a saved record written by a build that required the band's
-        // final OOBE acknowledgement. Older records may represent a half-finished setup.
-        try
-        {
-            if (File.Exists(SavedConnectionPath))
-            {
-                SavedWearableConnection? saved = null;
-                try
-                {
-                    var json = await File.ReadAllTextAsync(SavedConnectionPath);
-                    saved = JsonSerializer.Deserialize<SavedWearableConnection>(json);
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"Could not read saved wearable state; treating it as incomplete: {ex}");
-                }
-
-                if (saved is { SetupCompleted: true }
-                    && !string.IsNullOrWhiteSpace(saved.Address)
-                    && !string.IsNullOrWhiteSpace(saved.Name))
-                {
-                    _completedSavedConnection = saved;
-                }
-                else
-                {
-                    File.Delete(SavedConnectionPath);
-                    _completedSavedConnection = null;
-                    System.Diagnostics.Debug.WriteLine("Removed legacy or incomplete saved wearable state.");
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            _completedSavedConnection = null;
-            System.Diagnostics.Debug.WriteLine($"Could not clear incomplete saved wearable state: {ex}");
-        }
-
-        // Windows keeps its BLE bond separately from this app's JSON file.
-        // Remove Fit3 bonds that have no app record proving full first-run setup.
-        try
-        {
-            var selector = BluetoothLEDevice.GetDeviceSelectorFromPairingState(true);
-            var pairedDevices = await DeviceInformation.FindAllAsync(selector);
-            foreach (var info in pairedDevices)
-            {
-                if (!IsGalaxyFit3Name(info.Name) || IsSavedSetupFor(info))
-                    continue;
-
-                try
-                {
-                    var result = await info.Pairing.UnpairAsync();
-                    if (result.Status is DeviceUnpairingResultStatus.Unpaired
-                        or DeviceUnpairingResultStatus.AlreadyUnpaired)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"Removed incomplete Windows Bluetooth bond for {info.Name}.");
-                    }
-                    else
-                    {
-                        System.Diagnostics.Debug.WriteLine($"Windows could not remove the incomplete Fit3 bond for {info.Name}: {result.Status}.");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"Could not remove incomplete Windows Fit3 bond for {info.Name}: {ex}");
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            // PairThisPc_Click repeats this check for the selected device before GATT access.
-            System.Diagnostics.Debug.WriteLine($"Could not enumerate paired Windows Fit3 devices during startup cleanup: {ex}");
-        }
-    }
+    private static string AgreementMarkerPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "GalaxyWearable", "fit3-oobe-agreement-accepted.txt");
 
     private static bool IsGalaxyFit3Name(string? name) =>
         !string.IsNullOrWhiteSpace(name)
         && (name.Contains("Galaxy Fit3", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Galaxy Fit 3", StringComparison.OrdinalIgnoreCase));
 
-    private bool IsSavedSetupFor(DeviceInformation deviceInfo) =>
-        _completedSavedConnection is { SetupCompleted: true } saved
-        && (string.Equals(saved.DeviceInformationId, deviceInfo.Id, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(saved.Name, deviceInfo.Name, StringComparison.OrdinalIgnoreCase));
+    private static SavedWearableConnection? ReadSavedWearableConnection()
+    {
+        if (!File.Exists(SavedConnectionPath))
+            return null;
 
+        try
+        {
+            return JsonSerializer.Deserialize<SavedWearableConnection>(
+                File.ReadAllText(SavedConnectionPath));
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Could not read saved wearable data; it will be treated as stale: {ex}");
+            return null;
+        }
+    }
 
+    private static void RemoveSavedWearableFiles()
+    {
+        if (File.Exists(SavedConnectionPath))
+            File.Delete(SavedConnectionPath);
+
+        if (File.Exists(AgreementMarkerPath))
+            File.Delete(AgreementMarkerPath);
+    }
+
+    private static async Task RemoveWindowsPairingAsync(string? deviceInformationId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceInformationId))
+            return;
+
+        var current = await DeviceInformation.CreateFromIdAsync(deviceInformationId);
+        if (current is null || !current.Pairing.IsPaired)
+            return;
+
+        var result = await current.Pairing.UnpairAsync();
+        if (result.Status is not DeviceUnpairingResultStatus.Unpaired
+            and not DeviceUnpairingResultStatus.AlreadyUnpaired)
+        {
+            throw new InvalidOperationException($"Windows could not remove the incomplete Bluetooth bond ({result.Status}).");
+        }
+    }
 
     private bool SaveWearableConnection(string address, string? deviceInformationId, string name)
     {
@@ -633,7 +581,6 @@ public sealed partial class MainWindow : Window
             Directory.CreateDirectory(directory);
             var saved = new SavedWearableConnection(address, deviceInformationId, name, SetupCompleted: true);
             File.WriteAllText(SavedConnectionPath, JsonSerializer.Serialize(saved));
-            _completedSavedConnection = saved;
             return true;
         }
         catch (Exception ex)
@@ -672,11 +619,18 @@ public sealed partial class MainWindow : Window
         }
 
         button.IsEnabled = false;
+        _connectingDeviceId = selected.Id;
+        _connectionLostDeviceId = null;
+        DiscoveryHint.Text = $"Connecting to {selected.Name}…";
+
         DeviceInformation? deviceInfo = null;
+        SavedWearableConnection? previousSavedInfo = null;
+        var setupCompleted = false;
+
         try
         {
-            // Startup cleanup must finish before this setup path can use a Windows bond.
-            await _startupDeviceCleanupTask;
+            // Yield once so the user sees "Connecting…" before background checks begin.
+            await Task.Yield();
 
             if (!string.IsNullOrWhiteSpace(selected.DeviceInformationId))
                 deviceInfo = await DeviceInformation.CreateFromIdAsync(selected.DeviceInformationId);
@@ -691,58 +645,73 @@ public sealed partial class MainWindow : Window
             }
 
             if (deviceInfo is null)
-            {
-                DiscoveryHint.Text = "Windows could not resolve a pairable device identity. Scan again and retry.";
-                return;
-            }
+                throw new InvalidOperationException("Windows could not resolve a pairable device identity. Scan again and retry.");
 
-            // A paired Fit3 with no verified full-setup record is stale. Remove that
-            // Windows-side bond and create a fresh one instead of reusing it for GATT.
-            if (deviceInfo.Pairing.IsPaired && !IsSavedSetupFor(deviceInfo))
-            {
-                DiscoveryHint.Text = $"Removing the old incomplete Windows Bluetooth bond for {selected.Name}…";
-                var unpairResult = await deviceInfo.Pairing.UnpairAsync();
-                if (unpairResult.Status is not DeviceUnpairingResultStatus.Unpaired
-                    and not DeviceUnpairingResultStatus.AlreadyUnpaired)
-                {
-                    throw new InvalidOperationException($"Windows could not remove the old Bluetooth bond ({unpairResult.Status}).");
-                }
+            // Check saved state only after the user explicitly clicks setup.
+            // This covers the app JSON, the legacy agreement marker, and Windows' own paired Fit3 list.
+            previousSavedInfo = ReadSavedWearableConnection();
+            var savedFileExists = File.Exists(SavedConnectionPath);
+            var agreementMarkerExists = File.Exists(AgreementMarkerPath);
 
+            var pairedFit3Devices = await DeviceInformation.FindAllAsync(
+                BluetoothLEDevice.GetDeviceSelectorFromPairingState(true));
+            var pairedFit3 = pairedFit3Devices
+                .Where(info => IsGalaxyFit3Name(info.Name))
+                .ToArray();
+
+            var hasWindowsFit3Bond = IsGalaxyFit3Name(selected.Name) && deviceInfo.Pairing.IsPaired
+                || pairedFit3.Length > 0;
+            var hasSavedInfo = savedFileExists || agreementMarkerExists || hasWindowsFit3Bond;
+
+            if (hasSavedInfo)
+            {
+                // Remove app-side state first, then remove any old Windows bond(s).
+                // No stale key/bond is reused for this fresh setup attempt.
+                RemoveSavedWearableFiles();
+
+                var staleDeviceIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (!string.IsNullOrWhiteSpace(previousSavedInfo?.DeviceInformationId))
+                    staleDeviceIds.Add(previousSavedInfo.DeviceInformationId);
+                if (!string.IsNullOrWhiteSpace(deviceInfo.Id) && deviceInfo.Pairing.IsPaired)
+                    staleDeviceIds.Add(deviceInfo.Id);
+                foreach (var paired in pairedFit3)
+                    staleDeviceIds.Add(paired.Id);
+
+                foreach (var staleId in staleDeviceIds)
+                    await RemoveWindowsPairingAsync(staleId);
+
+                // Recreate DeviceInformation after unpairing before PairAsync.
                 deviceInfo = await DeviceInformation.CreateFromIdAsync(deviceInfo.Id);
                 if (deviceInfo is null)
-                    throw new InvalidOperationException("Windows removed the old bond but could not refresh the device identity.");
+                    throw new InvalidOperationException("The old Bluetooth bond was removed, but Windows could not refresh the device identity.");
             }
 
             if (!deviceInfo.Pairing.IsPaired)
             {
                 if (!deviceInfo.Pairing.CanPair)
-                {
-                    DiscoveryHint.Text = "Windows currently reports that this wearable cannot be paired. No factory reset was attempted.";
-                    return;
-                }
+                    throw new InvalidOperationException("Windows currently reports that this wearable cannot be paired.");
 
-                DiscoveryHint.Text = $"Starting a fresh Windows Bluetooth pairing with {selected.Name}…";
                 var result = await deviceInfo.Pairing.PairAsync(
                     DevicePairingProtectionLevel.EncryptionAndAuthentication);
 
                 if (result.Status is not DevicePairingResultStatus.Paired
                     and not DevicePairingResultStatus.AlreadyPaired)
                 {
-                    throw new InvalidOperationException($"Windows pairing was not completed ({result.Status}).");
+                    throw new InvalidOperationException($"Fresh Windows Bluetooth pairing was not completed ({result.Status}).");
                 }
             }
 
-            DiscoveryHint.Text = $"Fresh Windows Bluetooth pairing is ready for {selected.Name}. Connecting over GATT…";
+            DiscoveryHint.Text = $"Connecting to {selected.Name}…";
             var protocolReport = await _connection.ConnectAndInspectAsync(selected.Id, deviceInfo.Id);
             _connectedDeviceId = _connection.ConnectedBluetoothAddress ?? selected.Id;
-            _connectionLostDeviceId = null;
 
             if (protocolReport.Contains("Fit3 first-run OOBE sequence completed successfully", StringComparison.OrdinalIgnoreCase))
             {
-                if (SaveWearableConnection(_connectedDeviceId, deviceInfo.Id, selected.Name))
-                    DiscoveryHint.Text = $"Fit3 first-run setup was acknowledged by the band. The device is now saved for reconnect. {protocolReport}";
-                else
-                    DiscoveryHint.Text = $"Fit3 first-run setup was acknowledged by the band, but Windows/app connection details could not be saved. {protocolReport}";
+                if (!SaveWearableConnection(_connectedDeviceId, deviceInfo.Id, selected.Name))
+                    throw new IOException("Fit3 setup completed, but the app could not save its completed connection record.");
+
+                setupCompleted = true;
+                DiscoveryHint.Text = $"Fit3 setup completed successfully. The device is now saved for reconnect. {protocolReport}";
             }
             else
             {
@@ -750,36 +719,60 @@ public sealed partial class MainWindow : Window
                 _connectedDeviceId = null;
                 _connectionLostDeviceId = selected.Id;
 
-                if (!IsSavedSetupFor(deviceInfo))
-                {
-                    await RemoveWindowsPairingAsync(deviceInfo.Id);
-                    DiscoveryHint.Text = $"Fit3 setup is NOT complete. The app did not save the device, and the incomplete Windows Bluetooth bond was removed. {protocolReport}";
-                }
-                else
-                {
-                    DiscoveryHint.Text = $"The existing completed Fit3 pairing was kept, but first-run setup was not repeated. The device was not changed. {protocolReport}";
-                }
+                // A failed or incomplete setup must leave neither app-side saved data
+                // nor a Windows pairing that could be mistaken for a completed setup.
+                RemoveSavedWearableFiles();
+                await RemoveWindowsPairingAsync(deviceInfo.Id);
+                DiscoveryHint.Text = $"Fit3 setup is NOT complete. Saved data and the incomplete Windows Bluetooth bond were removed. {protocolReport}";
             }
         }
         catch (Exception ex)
         {
-            try
+            if (!setupCompleted)
             {
-                await _connection.DisconnectAsync();
-                _connectedDeviceId = null;
-                if (deviceInfo is not null && !IsSavedSetupFor(deviceInfo))
-                    await RemoveWindowsPairingAsync(deviceInfo.Id);
-            }
-            catch (Exception cleanupException)
-            {
-                System.Diagnostics.Debug.WriteLine($"Incomplete Fit3 pairing cleanup failed: {cleanupException}");
+                try
+                {
+                    await _connection.DisconnectAsync();
+                    _connectedDeviceId = null;
+                }
+                catch (Exception disconnectException)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Fit3 setup disconnect cleanup failed: {disconnectException}");
+                }
+
+                try
+                {
+                    RemoveSavedWearableFiles();
+                }
+                catch (Exception fileCleanupException)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Fit3 saved-file cleanup failed: {fileCleanupException}");
+                }
+
+                try
+                {
+                    if (deviceInfo is not null)
+                        await RemoveWindowsPairingAsync(deviceInfo.Id);
+
+                    if (!string.IsNullOrWhiteSpace(previousSavedInfo?.DeviceInformationId)
+                        && !string.Equals(previousSavedInfo.DeviceInformationId, deviceInfo?.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await RemoveWindowsPairingAsync(previousSavedInfo.DeviceInformationId);
+                    }
+                }
+                catch (Exception pairingCleanupException)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Incomplete Windows Fit3 pairing cleanup failed: {pairingCleanupException}");
+                }
             }
 
-            DiscoveryHint.Text = $"Could not complete setup for {selected.Name}: {ex.Message}. Any unverified Windows Bluetooth bond was cleared where Windows allowed it; the watch was not factory-reset.";
+            _connectionLostDeviceId = selected.Id;
+            DiscoveryHint.Text = $"Could not complete setup for {selected.Name}: {ex.Message}. Any incomplete saved data and Windows pairing were cleared where Windows allowed it; the watch was not factory-reset.";
             System.Diagnostics.Debug.WriteLine($"Windows BLE setup error: {ex}");
         }
         finally
         {
+            _connectingDeviceId = null;
             _pairingDeviceIds.Remove(selected.Id);
             button.IsEnabled = true;
         }

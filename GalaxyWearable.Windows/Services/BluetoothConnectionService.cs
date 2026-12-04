@@ -11,6 +11,20 @@ namespace GalaxyWearable.Windows.Services;
 /// </summary>
 public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
 {
+    private enum OobeStage
+    {
+        Idle,
+        AwaitingCapability,
+        WaitingForWatchInfo,
+        WaitingForDeviceStatus,
+        WaitingForInitialSettings,
+        WaitingForUserAgreement,
+        Complete,
+        StoppedByUser
+    }
+
+    /// <summary>Called before sending the Fit3 user-agreement acknowledgement.</summary>
+    public Func<Task<bool>>? ConfirmOobeUserAgreementAsync { get; set; }
     private BluetoothLEDevice? _device;
     private GattSession? _gattSession;
     private string? _gattSessionSetupNote;
@@ -25,6 +39,7 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
     private int _sapTransportMtu;
     private int _sapHandshakeStarted;
     private bool _sapWatchInfoRequestSent;
+    private OobeStage _sapOobeStage = OobeStage.Idle;
     private volatile bool _sapWatchInfoResponseReceived;
     private volatile bool _sapDeviceStatusRequestSent;
     private int _disposed;
@@ -184,9 +199,8 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
         }
 
         lines.Add("");
-        lines.Add("• Watch setup/reset state: UNKNOWN until a documented status response can be decoded.");
-        lines.Add("• Windows GATT authentication may be requested for SAP when you explicitly select this watch. The app does not send Samsung NEW_PHONE, watch-reset, or first-run setup messages.");
-        lines.Add("• SAP capability negotiation is not a claim that Windows has inherited the phone's Bluetooth bond.");
+        lines.Add("• After SAP transport starts, the app performs the documented Fit3 OOBE sequence: WatchInfo, Device Status, locale/time initialization, and a user-agreement acknowledgement after confirmation.");
+        lines.Add("• No undocumented NEW_PHONE or watch-reset command is sent; Windows retains its own independent Bluetooth bond.");
 
         return string.Join(Environment.NewLine, lines);
     }
@@ -216,14 +230,8 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
             return new[] { "• SAP service (1A1A) is not visible in this BLE session." };
 
         GattCharacteristicsResult result;
-        try
-        {
-            result = await service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached);
-        }
-        catch (Exception ex)
-        {
-            return new[] { $"• SAP characteristic discovery threw an error: {DescribeException(ex)}" };
-        }
+        try { result = await service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached); }
+        catch (Exception ex) { return new[] { $"• SAP characteristic discovery threw an error: {DescribeException(ex)}" }; }
 
         if (result.Status != GattCommunicationStatus.Success)
             return new[] { $"• SAP characteristic discovery failed: {result.Status}." };
@@ -239,171 +247,87 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
 
         if ((_sapNotifyCharacteristic.CharacteristicProperties & GattCharacteristicProperties.Notify) == 0)
             return new[] { "• SAP notify characteristic does not advertise notification support." };
-
         if ((_sapWriteCharacteristic.CharacteristicProperties &
              (GattCharacteristicProperties.Write | GattCharacteristicProperties.WriteWithoutResponse)) == 0)
             return new[] { "• SAP write characteristic does not advertise a supported write property." };
 
-        lock (_sapDiagnostics)
-            _sapDiagnostics.Clear();
+        lock (_sapDiagnostics) _sapDiagnostics.Clear();
         Volatile.Write(ref _sapHandshakeStarted, 0);
         _sapTransportMtu = 0;
         _sapWatchInfoRequestSent = false;
         _sapWatchInfoResponseReceived = false;
         _sapDeviceStatusRequestSent = false;
+        _sapOobeStage = OobeStage.AwaitingCapability;
         _sapHandshakeCompleted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _sapResponseReceived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var linkBeforeCccd = GetGattLinkSnapshot("Immediately before SAP CCCD write");
 
-        // Ask Windows to negotiate an encrypted and authenticated BLE link for
-        // the protected SAP attributes. This may trigger the normal Windows
-        // Bluetooth pairing/authentication UI. It does not send Samsung
-        // NEW_PHONE, reset, or first-run setup messages.
         try
         {
-            _sapNotifyCharacteristic.ProtectionLevel =
-                GattProtectionLevel.EncryptionAndAuthenticationRequired;
-            _sapWriteCharacteristic.ProtectionLevel =
-                GattProtectionLevel.EncryptionAndAuthenticationRequired;
-            AddSapDiagnostic("• Requested Windows GATT security: encryption + authentication for both SAP characteristics. Windows will use its own OS-managed Bluetooth security state; this does not import the S26 bond.");
+            _sapNotifyCharacteristic.ProtectionLevel = GattProtectionLevel.EncryptionAndAuthenticationRequired;
+            _sapWriteCharacteristic.ProtectionLevel = GattProtectionLevel.EncryptionAndAuthenticationRequired;
+            AddSapDiagnostic("• Requested encrypted + authenticated Windows GATT access for the SAP characteristics.");
         }
         catch (Exception ex)
         {
             return new[]
             {
                 "• Windows could not apply the requested SAP GATT protection level.",
-                $"  {DescribeException(ex)}",
-                "• No Samsung pairing, reset, or new-phone setup messages were sent."
+                $"  {DescribeException(ex)}"
             };
         }
 
         _sapNotifyCharacteristic.ValueChanged -= SapNotifyCharacteristic_ValueChanged;
         _sapNotifyCharacteristic.ValueChanged += SapNotifyCharacteristic_ValueChanged;
 
-        // The CCCD is a separate GATT descriptor. Set its security requirement
-        // explicitly rather than assuming the characteristic setting covers it.
-        GattDescriptorsResult descriptorResult;
-        try
-        {
-            descriptorResult = await _sapNotifyCharacteristic.GetDescriptorsAsync(BluetoothCacheMode.Uncached);
-        }
-        catch (Exception ex)
-        {
-            _sapNotifyCharacteristic.ValueChanged -= SapNotifyCharacteristic_ValueChanged;
-            return new[]
-            {
-                linkBeforeCccd,
-                $"• SAP descriptor discovery threw a Windows GATT error: {DescribeException(ex)}"
-            };
-        }
-
-        if (descriptorResult.Status != GattCommunicationStatus.Success)
-        {
-            _sapNotifyCharacteristic.ValueChanged -= SapNotifyCharacteristic_ValueChanged;
-            return new[]
-            {
-                linkBeforeCccd,
-                $"• SAP descriptor discovery failed: {descriptorResult.Status}.",
-                $"  ATT protocol error: {DescribeGattProtocolError(descriptorResult.ProtocolError)}"
-            };
-        }
-
-        var cccdUuid = Guid.Parse("00002902-0000-1000-8000-00805f9b34fb");
-        var cccd = descriptorResult.Descriptors.FirstOrDefault(item => item.Uuid == cccdUuid);
-        AddSapDiagnostic($"• SAP notify characteristic exposes {descriptorResult.Descriptors.Count} descriptor(s).");
-        foreach (var descriptor in descriptorResult.Descriptors)
-            AddSapDiagnostic($"  Descriptor {descriptor.Uuid}; handle=0x{descriptor.AttributeHandle:X4}.");
-
-        if (cccd is null)
-        {
-            _sapNotifyCharacteristic.ValueChanged -= SapNotifyCharacteristic_ValueChanged;
-            AddSapDiagnostic("• The SAP notify characteristic did not expose the standard Client Characteristic Configuration Descriptor (0x2902).");
-            return GetSapDiagnosticsSnapshot();
-        }
-
-        try
-        {
-            cccd.ProtectionLevel = GattProtectionLevel.EncryptionAndAuthenticationRequired;
-            AddSapDiagnostic($"• Requested encryption + authentication on CCCD handle 0x{cccd.AttributeHandle:X4}.");
-        }
-        catch (Exception ex)
-        {
-            _sapNotifyCharacteristic.ValueChanged -= SapNotifyCharacteristic_ValueChanged;
-            AddSapDiagnostic($"• Could not set CCCD protection level: {DescribeException(ex)}");
-            return GetSapDiagnosticsSnapshot();
-        }
-
-        // A CCCD read is non-mutating and tells us whether Windows can reach
-        // this descriptor independently of the notification-enable write.
-        try
-        {
-            var cccdRead = await cccd.ReadValueAsync(BluetoothCacheMode.Uncached);
-            if (cccdRead.Status == GattCommunicationStatus.Success && cccdRead.Value is not null)
-            {
-                using var reader = DataReader.FromBuffer(cccdRead.Value);
-                var bytes = new byte[reader.UnconsumedBufferLength];
-                reader.ReadBytes(bytes);
-                AddSapDiagnostic($"• CCCD read succeeded: {Convert.ToHexString(bytes)}.");
-            }
-            else
-            {
-                AddSapDiagnostic($"• CCCD read returned {cccdRead.Status}; ATT protocol error: {DescribeGattProtocolError(cccdRead.ProtocolError)}.");
-            }
-        }
-        catch (Exception ex)
-        {
-            AddSapDiagnostic($"• CCCD read threw a Windows GATT error: {DescribeException(ex)}");
-        }
-
+        var linkBeforeCccd = GetGattLinkSnapshot("Immediately before SAP notification subscription");
         GattWriteResult cccdWriteResult;
         try
         {
-            using var writer = new DataWriter();
-            writer.WriteUInt16(1); // 0x0001 = notifications enabled
-            cccdWriteResult = await cccd.WriteValueWithResultAsync(writer.DetachBuffer());
+            cccdWriteResult = await _sapNotifyCharacteristic
+                .WriteClientCharacteristicConfigurationDescriptorWithResultAsync(
+                    GattClientCharacteristicConfigurationDescriptorValue.Notify);
         }
         catch (Exception ex)
         {
             _sapNotifyCharacteristic.ValueChanged -= SapNotifyCharacteristic_ValueChanged;
             AddSapDiagnostic(linkBeforeCccd);
-            AddSapDiagnostic(GetGattLinkSnapshot("After direct CCCD write exception"));
-            AddSapDiagnostic($"• Direct CCCD write threw a Windows GATT error: {DescribeException(ex)}");
+            AddSapDiagnostic($"• SAP notification subscription threw a Windows GATT error: {DescribeException(ex)}");
             return GetSapDiagnosticsSnapshot();
         }
 
-        var linkAfterCccd = GetGattLinkSnapshot("Immediately after direct SAP CCCD write");
+        var linkAfterCccd = GetGattLinkSnapshot("Immediately after SAP notification subscription");
         if (cccdWriteResult.Status != GattCommunicationStatus.Success)
         {
             _sapNotifyCharacteristic.ValueChanged -= SapNotifyCharacteristic_ValueChanged;
             AddSapDiagnostic(linkBeforeCccd);
-            AddSapDiagnostic($"• Direct CCCD write failed: {cccdWriteResult.Status}.");
+            AddSapDiagnostic($"• SAP notification subscription failed: {cccdWriteResult.Status}.");
             AddSapDiagnostic($"  ATT protocol error: {DescribeGattProtocolError(cccdWriteResult.ProtocolError)}");
             AddSapDiagnostic(linkAfterCccd);
-            AddSapDiagnostic("• No Samsung NEW_PHONE, reset, or first-run setup messages were sent.");
+            AddSapDiagnostic("• No SAP setup messages were sent because notifications are not available.");
             return GetSapDiagnosticsSnapshot();
         }
 
         AddSapDiagnostic(linkAfterCccd);
-        AddSapDiagnostic("• Subscribed to the documented SAP notification characteristic by writing its CCCD.");
-        var completed = await Task.WhenAny(_sapHandshakeCompleted.Task, Task.Delay(TimeSpan.FromSeconds(6)));
-        if (completed != _sapHandshakeCompleted.Task)
+        AddSapDiagnostic("• SAP notification subscription is active.");
+        var handshakeTask = _sapHandshakeCompleted.Task;
+        if (await Task.WhenAny(handshakeTask, Task.Delay(TimeSpan.FromSeconds(10))) != handshakeTask)
         {
-            AddSapDiagnostic("• No 105-byte SAP capability request arrived within 6 seconds; no pairing or setup was attempted.");
+            AddSapDiagnostic("• No 105-byte SAP capability request arrived within 10 seconds.");
+            return GetSapDiagnosticsSnapshot();
+        }
+        if (!await handshakeTask)
+        {
+            AddSapDiagnostic("• SAP capability negotiation did not complete; OOBE setup was not started.");
             return GetSapDiagnosticsSnapshot();
         }
 
-        // Wait for the documented read-only OOBE Device Status response.
-        // The status query is sent only after a valid WatchInfo response.
-        if (_sapWatchInfoRequestSent)
-        {
-            var responseTask = _sapResponseReceived?.Task;
-            if (responseTask is not null && await Task.WhenAny(responseTask, Task.Delay(TimeSpan.FromSeconds(5))) != responseTask)
-            {
-                AddSapDiagnostic(!_sapWatchInfoResponseReceived
-                    ? "• No WatchInfo response arrived within 5 seconds; Device Status was not requested."
-                    : "• WatchInfo succeeded, but no Device Status response arrived within 5 seconds.");
-            }
-        }
+        AddSapDiagnostic("• SAP transport is ready; waiting for the documented Fit3 first-run setup sequence.");
+        var setupTask = _sapResponseReceived.Task;
+        if (await Task.WhenAny(setupTask, Task.Delay(TimeSpan.FromSeconds(120))) != setupTask)
+            AddSapDiagnostic("• Fit3 first-run setup did not finish within 120 seconds. Current stage: " + _sapOobeStage + ".");
+        else if (!await setupTask)
+            AddSapDiagnostic("• Fit3 first-run setup stopped at stage " + _sapOobeStage + "; no reset was sent.");
+
         return GetSapDiagnosticsSnapshot();
     }
 
@@ -414,7 +338,6 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
             using var reader = DataReader.FromBuffer(args.CharacteristicValue);
             var bytes = new byte[reader.UnconsumedBufferLength];
             reader.ReadBytes(bytes);
-
             if (bytes.Length == 105 && bytes[0] == 104 && bytes[1] == 0x14)
             {
                 await HandleSapCapabilityRequestAsync(bytes);
@@ -423,34 +346,146 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
 
             if (TryDecodeSapFrame(bytes, out var serviceId, out var message))
             {
-                var hex = Convert.ToHexString(message);
-                AddSapDiagnostic($"• SAP frame received from service {serviceId}: {hex}");
-
-                if (serviceId == 1 && message.Length > 0 && message[0] == 0x41)
-                {
-                    _sapWatchInfoResponseReceived = true;
-                    var ascii = System.Text.Encoding.ASCII.GetString(message);
-                    var firmwareMatch = System.Text.RegularExpressions.Regex.Match(ascii, @"R390[A-Z0-9]{7,12}");
-                    if (firmwareMatch.Success)
-                        AddSapDiagnostic($"• Fit3 firmware reported by WatchInfo: {firmwareMatch.Value}");
-
-                    await SendSapDeviceStatusRequestAsync();
-                }
-                else if (serviceId == 1 && message.Length > 0 && message[0] == 0x42)
-                {
-                    AddSapDiagnostic("• Read-only OOBE Device Status response received. Raw response retained above; status fields are not yet decoded.");
-                    _sapResponseReceived?.TrySetResult(true);
-                }
+                AddSapDiagnostic($"• SAP frame received from service {serviceId}: {Convert.ToHexString(message)}");
+                if (serviceId == 1)
+                    await HandleSapOobeResponseAsync(message);
             }
             else
-            {
-                AddSapDiagnostic($"• SAP notification received ({bytes.Length} bytes); it was not a recognized capability request or valid frame.");
-            }
+                AddSapDiagnostic($"• SAP notification received ({bytes.Length} bytes); it was not a recognized capability request or valid single-frame message.");
         }
         catch (Exception ex)
         {
             AddSapDiagnostic($"• SAP notification processing failed: {ex.Message}");
         }
+    }
+
+    private async Task HandleSapOobeResponseAsync(byte[] message)
+    {
+        if (message.Length == 0) return;
+        switch (message[0])
+        {
+            case 0x41 when _sapOobeStage == OobeStage.WaitingForWatchInfo:
+            {
+                _sapWatchInfoResponseReceived = true;
+                var ascii = System.Text.Encoding.ASCII.GetString(message);
+                var firmwareMatch = System.Text.RegularExpressions.Regex.Match(ascii, @"R390[A-Z0-9]{7,12}");
+                if (firmwareMatch.Success)
+                    AddSapDiagnostic($"• Fit3 firmware reported by WatchInfo: {firmwareMatch.Value}");
+                await SendSapDeviceStatusRequestAsync();
+                break;
+            }
+            case 0x42 when _sapOobeStage == OobeStage.WaitingForDeviceStatus:
+                AddSapDiagnostic("• OOBE Device Status response received; continuing with locale, time, and time-zone initialization.");
+                _sapOobeStage = OobeStage.WaitingForInitialSettings;
+                await SendSapOobeMessageAsync(BuildOobeInitSettingsRequest(), "OOBE initial settings");
+                break;
+
+            case 0x43 when _sapOobeStage == OobeStage.WaitingForInitialSettings:
+            {
+                AddSapDiagnostic("• OOBE initial settings were acknowledged by the band.");
+                var confirm = ConfirmOobeUserAgreementAsync;
+                var accepted = confirm is not null && await confirm();
+                if (!accepted)
+                {
+                    _sapOobeStage = OobeStage.StoppedByUser;
+                    AddSapDiagnostic("• User-agreement acknowledgement was not sent. Setup remains incomplete; no reset was sent.");
+                    _sapResponseReceived?.TrySetResult(false);
+                    return;
+                }
+                _sapOobeStage = OobeStage.WaitingForUserAgreement;
+                await SendSapOobeMessageAsync(new byte[] { 0x84, 0x01, 0x01 }, "OOBE user-agreement acknowledgement");
+                break;
+            }
+            case 0x44 when _sapOobeStage == OobeStage.WaitingForUserAgreement:
+                _sapOobeStage = OobeStage.Complete;
+                AddSapDiagnostic("• Fit3 first-run OOBE sequence completed successfully (WatchInfo, Device Status, initial settings, user agreement).");
+                _sapResponseReceived?.TrySetResult(true);
+                await SendPostSetupSyncAsync();
+                break;
+
+            default:
+                AddSapDiagnostic($"• OOBE response 0x{message[0]:X2} arrived while stage was {_sapOobeStage}; it was not treated as a setup transition.");
+                break;
+        }
+    }
+
+    private async Task SendSapOobeMessageAsync(byte[] message, string description)
+    {
+        try
+        {
+            var frame = EncodeSapSingleFrame(1, message, _sapTransportMtu);
+            var status = await WriteSapBytesAsync(frame);
+            AddSapDiagnostic(status == GattCommunicationStatus.Success
+                ? $"• Sent documented {description} message."
+                : $"• {description} write failed: {status}.");
+        }
+        catch (Exception ex)
+        {
+            AddSapDiagnostic($"• {description} could not be encoded or written: {ex.Message}");
+            _sapResponseReceived?.TrySetResult(false);
+        }
+    }
+
+    private async Task SendPostSetupSyncAsync()
+    {
+        var localeId = GetSamsungLocaleId();
+        try
+        {
+            var languageMessage = new byte[] { 0x01, 0x04, (byte)(localeId & 0xff), (byte)(localeId >> 8) };
+            var languageStatus = await WriteSapBytesAsync(EncodeSapSingleFrame(11, languageMessage, _sapTransportMtu));
+            AddSapDiagnostic(languageStatus == GattCommunicationStatus.Success
+                ? "• Sent the documented post-setup language synchronization."
+                : $"• Post-setup language synchronization failed: {languageStatus}.");
+
+            var batteryStatus = await WriteSapBytesAsync(EncodeSapSingleFrame(11, new byte[] { 0x02 }, _sapTransportMtu));
+            AddSapDiagnostic(batteryStatus == GattCommunicationStatus.Success
+                ? "• Requested the documented post-setup battery status."
+                : $"• Post-setup battery request failed: {batteryStatus}.");
+        }
+        catch (Exception ex)
+        {
+            AddSapDiagnostic($"• Post-setup synchronization could not be encoded or sent: {ex.Message}");
+        }
+    }
+
+    private static byte[] BuildOobeInitSettingsRequest()
+    {
+        var now = DateTimeOffset.Now;
+        var epochBytes = System.Text.Encoding.ASCII.GetBytes(now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture));
+        var offsetSeconds = checked((int)now.Offset.TotalSeconds);
+        var absoluteOffset = checked((ushort)Math.Abs(offsetSeconds));
+        var localeId = GetSamsungLocaleId();
+        var hour24 = !CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.Contains("h", StringComparison.OrdinalIgnoreCase);
+        var message = new List<byte>
+        {
+            0x83, 0x01, (byte)(localeId & 0xff), (byte)(localeId >> 8),
+            0x02, 0x00, 0x03, checked((byte)epochBytes.Length)
+        };
+        message.AddRange(epochBytes);
+        message.AddRange(new byte[]
+        {
+            0x04, (byte)(offsetSeconds < 0 ? 1 : 0),
+            (byte)(absoluteOffset & 0xff), (byte)(absoluteOffset >> 8),
+            0x05, (byte)(hour24 ? 1 : 0)
+        });
+        return message.ToArray();
+    }
+
+    private static ushort GetSamsungLocaleId()
+    {
+        var language = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.ToLowerInvariant();
+        return language switch
+        {
+            "ar" => 0, "az" => 2, "bg" => 4, "ca" => 8, "cs" => 9,
+            "da" => 10, "de" => 11, "el" => 12, "en" => 13, "es" => 14,
+            "fa" => 17, "fi" => 18, "fr" => 20, "ga" => 21, "hi" => 24,
+            "hr" => 25, "hu" => 26, "id" => 28, "is" => 29, "it" => 30,
+            "he" => 31, "ja" => 32, "ko" => 37, "lt" => 40, "lv" => 41,
+            "mn" => 45, "mr" => 46, "ms" => 47, "nb" => 49, "nl" => 51,
+            "pl" => 54, "pt" => 55, "ro" => 56, "ru" => 57, "sk" => 59,
+            "sl" => 60, "sr" => 62, "sv" => 63, "th" => 68, "tr" => 69,
+            "uk" => 71, "ur" => 72, "vi" => 73, "bn" => 79, _ => 13
+        };
     }
 
     private async Task HandleSapCapabilityRequestAsync(byte[] request)
@@ -484,8 +519,8 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
 
         try
         {
-            // Read-only OOBE WatchInfo request (service 1, message 1). Do not send
-            // device-status, locale/time setup, or user-agreement messages here.
+            // Begin the documented Fit3 OOBE sequence with the WatchInfo request.
+            _sapOobeStage = OobeStage.WaitingForWatchInfo;
             byte[] watchInfo = { 0x01, 0x04, 0x02, 0x00, 0x00, 0x00, 0x05, 0x00, 0x0e };
             var frame = EncodeSapSingleFrame(1, watchInfo, _sapTransportMtu);
             var watchInfoStatus = await WriteSapBytesAsync(frame);
@@ -510,21 +545,8 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
             return;
 
         _sapDeviceStatusRequestSent = true;
-        // OOBE message 2 is a documented status query. It does not send
-        // locale/time initialization, user agreement, reset, or new-phone data.
-        byte[] deviceStatusRequest = { 0x02, 0x01, 0x00 };
-        try
-        {
-            var frame = EncodeSapSingleFrame(1, deviceStatusRequest, _sapTransportMtu);
-            var status = await WriteSapBytesAsync(frame);
-            AddSapDiagnostic(status == GattCommunicationStatus.Success
-                ? "• Sent the documented read-only OOBE Device Status query."
-                : $"• Device Status query write failed: {status}.");
-        }
-        catch (Exception ex)
-        {
-            AddSapDiagnostic($"• Device Status query could not be encoded or written: {ex.Message}");
-        }
+        _sapOobeStage = OobeStage.WaitingForDeviceStatus;
+        await SendSapOobeMessageAsync(new byte[] { 0x02, 0x01, 0x00 }, "OOBE Device Status query");
     }
 
     private async Task<GattCommunicationStatus> WriteSapBytesAsync(byte[] bytes)
@@ -650,6 +672,7 @@ public sealed class BluetoothConnectionService : IDisposable, IAsyncDisposable
             0x05 => "ATT_INSUFFICIENT_AUTHENTICATION",
             0x08 => "ATT_INSUFFICIENT_AUTHORIZATION",
             0x0F => "ATT_INSUFFICIENT_ENCRYPTION",
+            >= 0x80 and <= 0x9F => "ATT_APPLICATION_ERROR (vendor/application-defined)",
             _ => "unmapped ATT error"
         };
 

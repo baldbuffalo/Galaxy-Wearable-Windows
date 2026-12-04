@@ -295,38 +295,46 @@
                             BorderThickness="1"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                        <Grid ColumnSpacing="16">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="42" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <Border Width="42" Height="42" CornerRadius="21"
-                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-                                <FontIcon Glyph="&#xE95E;" FontSize="19"
-                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <StackPanel Grid.Column="1" Spacing="6">
-                                <TextBlock Text="Samsung Health" FontSize="17"
-                                           FontWeight="SemiBold" />
-                                <TextBlock x:Name="HealthSyncStatusText"
-                                           Text="Android companion required"
-                                           FontSize="13" FontWeight="SemiBold"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock x:Name="HealthSyncDetailText"
-                                           Text="Samsung's official Health Data SDK runs on Android, not Windows. A companion app on your phone is needed to transfer Fit3 records into Samsung Health."
-                                           FontSize="12"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           TextWrapping="Wrap" />
+                        <StackPanel Spacing="12">
+                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                <Border Width="42" Height="42" CornerRadius="21"
+                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                    <FontIcon Glyph="&#xE95E;" FontSize="19"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel VerticalAlignment="Center" Spacing="4">
+                                    <TextBlock Text="Samsung Health" FontSize="17"
+                                               FontWeight="SemiBold" />
+                                    <TextBlock x:Name="HealthSyncStatusText"
+                                               Text="Android bridge not connected"
+                                               FontSize="13" FontWeight="SemiBold"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
                             </StackPanel>
-                            <TextBlock Grid.Column="2" Text="Not connected"
+                            <TextBlock x:Name="HealthSyncDetailText"
+                                       Text="Install the Android Health Bridge APK alongside Samsung Health, grant Steps write permission, start its local bridge, then forward port 18765 to Windows."
                                        FontSize="12"
-                                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                       VerticalAlignment="Center" />
-                        </Grid>
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap" />
+                            <TextBlock Text="Android bridge URL" FontSize="12"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBox x:Name="HealthBridgeEndpointTextBox"
+                                     Text="http://127.0.0.1:18765"
+                                     PlaceholderText="http://127.0.0.1:18765" />
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <Button x:Name="TestHealthBridgeButton"
+                                        Content="Test connection"
+                                        Click="TestHealthBridge_Click"
+                                        MinHeight="38" />
+                                <Button x:Name="SyncHealthNowButton"
+                                        Content="Sync now"
+                                        Click="SyncHealthNow_Click"
+                                        MinHeight="38" />
+                            </StackPanel>
+                        </StackPanel>
                     </Border>
 
-                    <TextBlock Text="Health readings will appear here when a supported sync path is connected."
+                    <TextBlock Text="The first integration sends genuine Fit3 step intervals to Health Connect. Enable Samsung Health's Steps read permission under Samsung Health → Settings → Health Connect so it can import those records."
                                FontSize="12"
                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                TextWrapping="Wrap" Margin="2,0,0,0" />

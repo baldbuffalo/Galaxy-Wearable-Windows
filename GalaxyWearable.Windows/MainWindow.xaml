@@ -217,7 +217,7 @@
                            FontSize="11"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                            TextWrapping="Wrap"
-                           Text="Set up on this PC creates a separate Windows Bluetooth bond, then runs the documented Fit3 first-run setup sequence over SAP. The app syncs the PC locale and time, then asks before sending the Fit3 setup acknowledgement. Windows keeps its own bond for reconnect; it does not copy the S26 phone bond. Whether the Fit3 clears its phone-setup message still needs confirmation on the watch. The Fit3 has a limited number of BLE bond slots, so pairing can affect older bonds." />
+                           Text="Before Bluetooth setup, the app checks for Ubuntu in WSL and a running Android runtime. If Ubuntu is missing, Windows is asked to install it. If Samsung Health is missing, its official Google Play listing opens inside the Android runtime and setup waits for installation. Finish Ubuntu first-run setup or the store installation when prompted, then select Set up on this PC again. Bluetooth setup does not start until these prerequisites are ready." />
             </Grid>
         </Grid>
 
@@ -312,7 +312,7 @@
                                 </StackPanel>
                             </StackPanel>
                             <TextBlock x:Name="HealthSyncDetailText"
-                                       Text="The app checks the actual Samsung Health APK running in your existing Ubuntu WSL Android environment. Fit3 records are only acknowledged after Samsung Health confirms they were saved."
+                                       Text="Set up on this PC checks Ubuntu WSL and Samsung Health first. If Samsung Health is missing, the official Google Play listing opens in your Android runtime. Fit3 records are only acknowledged after Samsung Health confirms they were saved."
                                        FontSize="12"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        TextWrapping="Wrap" />
@@ -329,7 +329,7 @@
                         </StackPanel>
                     </Border>
 
-                    <TextBlock Text="This uses the Samsung Health app already installed in Ubuntu WSL. No Health Connect integration or separate bridge APK is used. Direct saving is enabled only after the installed app exposes a verified write path."
+                    <TextBlock Text="Samsung Health is installed through Google Play in the Android runtime connected to Ubuntu WSL. No Health Connect integration, third-party APK mirror, or separate bridge APK is used. Installing the app does not by itself mean Fit3 records can be written; direct saving still requires a verified Samsung Health write path."
                                FontSize="12"
                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                TextWrapping="Wrap" Margin="2,0,0,0" />

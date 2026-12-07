@@ -862,6 +862,52 @@ public sealed partial class MainWindow : Window
 
         button.IsEnabled = false;
         _connectingDeviceId = selected.Id;
+        DiscoveryHint.Text = "Preparing Ubuntu WSL and checking Samsung Health before Bluetooth setup…";
+
+        // Complete all software prerequisites before resolving, removing, or creating
+        // any Bluetooth pairing. A WSL/store failure must never disturb saved bond data.
+        var prerequisitesReady = false;
+        try
+        {
+            await Task.Yield();
+            var prerequisiteReport = await _wslSamsungHealth.EnsureSetupPrerequisitesAsync(message =>
+            {
+                if (_isClosed)
+                    return;
+
+                DiscoveryHint.Text = message;
+                HealthSyncStatusText.Text = "Preparing setup prerequisites";
+                HealthSyncDetailText.Text = message;
+            });
+
+            DiscoveryHint.Text = prerequisiteReport.Details;
+            HealthSyncStatusText.Text = prerequisiteReport.ReadyForSetup
+                ? "Ubuntu and Samsung Health are ready"
+                : "Setup prerequisites need attention";
+            HealthSyncDetailText.Text = prerequisiteReport.Details;
+            prerequisitesReady = prerequisiteReport.ReadyForSetup;
+        }
+        catch (Exception ex)
+        {
+            DiscoveryHint.Text = $"Could not prepare Ubuntu/Samsung Health: {ex.Message}. Bluetooth pairing has not started.";
+            HealthSyncStatusText.Text = "Setup prerequisites unavailable";
+            HealthSyncDetailText.Text = ex.Message;
+            System.Diagnostics.Debug.WriteLine($"WSL/Samsung Health setup preparation failed: {ex}");
+        }
+        finally
+        {
+            if (!prerequisitesReady)
+            {
+                _connectingDeviceId = null;
+                _pairingDeviceIds.Remove(selected.Id);
+                if (!_isClosed)
+                    button.IsEnabled = true;
+            }
+        }
+
+        if (!prerequisitesReady || _isClosed)
+            return;
+
         _connectionLostDeviceId = null;
         DiscoveryHint.Text = $"Connecting to {selected.Name}…";
 
@@ -871,9 +917,6 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            // Yield once so the user sees "Connecting…" before background checks begin.
-            await Task.Yield();
-
             if (!string.IsNullOrWhiteSpace(selected.DeviceInformationId))
                 deviceInfo = await DeviceInformation.CreateFromIdAsync(selected.DeviceInformationId);
 
